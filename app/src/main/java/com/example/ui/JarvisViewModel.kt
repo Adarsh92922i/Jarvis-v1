@@ -1,0 +1,891 @@
+package com.example.ui
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.net.Uri
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.ai.JarvisAiEngine
+import com.example.ai.StreamChunkEvent
+import com.example.ai.WebToolsService
+import com.example.data.model.AiModelMode
+import com.example.data.model.ChatMessage
+import com.example.data.model.Conversation
+import com.example.data.model.GameRecord
+import com.example.data.model.ImageArtStyle
+import com.example.data.model.JarvisTab
+import com.example.data.model.LanguageMode
+import com.example.data.model.OrbState
+import com.example.data.model.UiState
+import com.example.data.model.UserMemory
+import com.example.data.model.UserProfile
+import com.example.data.repository.JarvisFirestoreRepository
+import com.example.device.DeviceActionController
+import com.example.device.DeviceActionResult
+import com.example.device.JarvisAccessibilityService
+import com.example.util.ImageStorageHelper
+import com.example.voice.JarvisTtsManager
+import com.example.voice.JarvisVoiceService
+import com.example.voice.VoiceEvent
+import com.example.voice.VoiceListeningMode
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+private const val TAG = "JarvisViewModel"
+
+data class PendingAttachment(
+    val id: String = UUID.randomUUID().toString(),
+    val bitmap: Bitmap,
+    val label: String
+)
+
+class JarvisViewModel(
+    private val repository: JarvisFirestoreRepository,
+    private val currentUserId: String,
+    private val defaultDisplayName: String,
+    appContext: Context
+) : ViewModel() {
+
+    private val context = appContext.applicationContext
+    private val aiEngine by lazy { JarvisAiEngine() }
+    private val webTools by lazy { WebToolsService() }
+    val deviceController = DeviceActionController(context)
+    val ttsManager = JarvisTtsManager(context)
+
+    private val _selectedTab = MutableStateFlow(JarvisTab.ASSISTANT)
+    val selectedTab: StateFlow<JarvisTab> = _selectedTab.asStateFlow()
+
+    private val _selectedGameType = MutableStateFlow("chess")
+    val selectedGameType: StateFlow<String> = _selectedGameType.asStateFlow()
+
+    private val _activeConversationId = MutableStateFlow<String?>(null)
+    val activeConversationId: StateFlow<String?> = _activeConversationId.asStateFlow()
+
+    private val _streamingReply = MutableStateFlow<String?>(null)
+    val streamingReply: StateFlow<String?> = _streamingReply.asStateFlow()
+
+    private val _isThinking = MutableStateFlow(false)
+    val isThinking: StateFlow<Boolean> = _isThinking.asStateFlow()
+
+    private val _isGeneratingImage = MutableStateFlow(false)
+    val isGeneratingImage: StateFlow<Boolean> = _isGeneratingImage.asStateFlow()
+
+    private val _errorBanner = MutableStateFlow<String?>(null)
+    val errorBanner: StateFlow<String?> = _errorBanner.asStateFlow()
+
+    private val _statusBanner = MutableStateFlow<String?>(null)
+    val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
+
+    private val _accessibilityPromptNeeded = MutableStateFlow(false)
+    val accessibilityPromptNeeded: StateFlow<Boolean> = _accessibilityPromptNeeded.asStateFlow()
+
+    private val _pendingAttachments = MutableStateFlow<List<PendingAttachment>>(emptyList())
+    val pendingAttachments: StateFlow<List<PendingAttachment>> = _pendingAttachments.asStateFlow()
+
+    // Maps messageId (or pending key) -> local file path for generated/uploaded images
+    private val imagePrefs by lazy {
+        context.getSharedPreferences("jarvis_img_paths_$currentUserId", Context.MODE_PRIVATE)
+    }
+    private val _localImagePaths = MutableStateFlow<Map<String, String>>(emptyMap())
+    val localImagePaths: StateFlow<Map<String, String>> = _localImagePaths.asStateFlow()
+
+    val isAccessibilityConnected: StateFlow<Boolean> = JarvisAccessibilityService.isConnected
+    val listeningMode: StateFlow<VoiceListeningMode> = JarvisVoiceService.listeningMode
+    val micRmsLevel: StateFlow<Float> = JarvisVoiceService.rmsLevel
+    val partialTranscript: StateFlow<String> = JarvisVoiceService.partialTranscript
+    val isSpeaking: StateFlow<Boolean> = ttsManager.isSpeaking
+    val speakingEnergy: StateFlow<Float> = ttsManager.speakingEnergy
+
+    val userProfileState: StateFlow<UiState<UserProfile>> = repository.observeUserProfile(currentUserId)
+        .map<UserProfile?, UiState<UserProfile>> { profile ->
+            UiState.Success(profile ?: UserProfile(userId = currentUserId, displayName = defaultDisplayName))
+        }
+        .catch { error ->
+            val fsErr = unwrapFirestoreError(error) ?: throw error
+            emit(UiState.Error(fsErr))
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
+    val memoriesState: StateFlow<UiState<List<UserMemory>>> = repository.observeMemories(currentUserId)
+        .map<List<UserMemory>, UiState<List<UserMemory>>> { UiState.Success(it) }
+        .catch { error ->
+            val fsErr = unwrapFirestoreError(error) ?: throw error
+            emit(UiState.Error(fsErr))
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
+    val conversationsState: StateFlow<UiState<List<Conversation>>> = repository.observeConversations(currentUserId)
+        .map<List<Conversation>, UiState<List<Conversation>>> { list ->
+            if (_activeConversationId.value == null && list.isNotEmpty()) {
+                _activeConversationId.value = list.first().id
+            }
+            UiState.Success(list)
+        }
+        .catch { error ->
+            val fsErr = unwrapFirestoreError(error) ?: throw error
+            emit(UiState.Error(fsErr))
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
+    @Suppress("OPT_IN_USAGE")
+    val activeMessagesState: StateFlow<UiState<List<ChatMessage>>> = _activeConversationId
+        .flatMapLatest { convId ->
+            if (convId.isNullOrBlank()) {
+                flowOf(UiState.Success(emptyList()))
+            } else {
+                repository.observeMessages(currentUserId, convId)
+                    .map<List<ChatMessage>, UiState<List<ChatMessage>>> { UiState.Success(it) }
+                    .catch { error ->
+                        val fsErr = unwrapFirestoreError(error) ?: throw error
+                        emit(UiState.Error(fsErr))
+                    }
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Success(emptyList()))
+
+    val gameRecordsState: StateFlow<UiState<List<GameRecord>>> = repository.observeGameRecords(currentUserId)
+        .map<List<GameRecord>, UiState<List<GameRecord>>> { UiState.Success(it) }
+        .catch { error ->
+            val fsErr = unwrapFirestoreError(error) ?: throw error
+            emit(UiState.Error(fsErr))
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
+    val orbState: StateFlow<OrbState> = combine(
+        listeningMode,
+        _isThinking,
+        _isGeneratingImage,
+        isSpeaking,
+        _errorBanner
+    ) { listen, thinking, imgGen, speaking, err ->
+        when {
+            err != null -> OrbState.ERROR
+            speaking -> OrbState.SPEAKING
+            thinking || imgGen -> OrbState.THINKING
+            listen == VoiceListeningMode.ACTIVE_COMMAND -> OrbState.LISTENING
+            else -> OrbState.IDLE
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), OrbState.IDLE)
+
+    private var activeInferenceJob: Job? = null
+
+    init {
+        viewModelScope.launch(Dispatchers.IO) {
+            _localImagePaths.value = loadSavedImagePaths()
+            repository.ensureUserProfile(currentUserId, defaultDisplayName)
+        }
+        viewModelScope.launch {
+            userProfileState.collect { state ->
+                if (state is UiState.Success) {
+                    val p = state.data
+                    ttsManager.updateSettings(
+                        language = LanguageMode.fromString(p.preferredLanguage),
+                        newPitch = p.ttsPitch.toFloat(),
+                        newRate = p.ttsSpeed.toFloat()
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            JarvisVoiceService.events.collect { event ->
+                when (event) {
+                    is VoiceEvent.WakeWordTriggered -> {
+                        stopSpeaking()
+                        _statusBanner.value = "Hey JARVIS activated — listening..."
+                    }
+                    is VoiceEvent.CommandRecognized -> {
+                        _statusBanner.value = null
+                        sendMessage(event.text, fromVoice = true)
+                    }
+                    is VoiceEvent.StopSpeechRequested -> {
+                        stopSpeaking()
+                        _statusBanner.value = "Speech stopped."
+                    }
+                    is VoiceEvent.Error -> {
+                        _errorBanner.value = event.message
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        ttsManager.shutdown()
+    }
+
+    fun selectTab(tab: JarvisTab) {
+        _selectedTab.value = tab
+    }
+
+    fun selectGame(gameType: String) {
+        _selectedGameType.value = gameType
+    }
+
+    fun dismissError() {
+        _errorBanner.value = null
+    }
+
+    fun dismissStatus() {
+        _statusBanner.value = null
+    }
+
+    fun dismissAccessibilityPrompt() {
+        _accessibilityPromptNeeded.value = false
+    }
+
+    fun stopSpeaking() {
+        ttsManager.stop()
+    }
+
+    fun cancelActiveGeneration() {
+        activeInferenceJob?.cancel()
+        activeInferenceJob = null
+        _isThinking.value = false
+        _isGeneratingImage.value = false
+        _streamingReply.value = null
+    }
+
+    fun startNewConversation() {
+        cancelActiveGeneration()
+        stopSpeaking()
+        val lang = currentProfile().preferredLanguage
+        viewModelScope.launch {
+            val res = repository.createConversation(currentUserId, "New Session", lang)
+            res.onSuccess { newId ->
+                _activeConversationId.value = newId
+                _selectedTab.value = JarvisTab.ASSISTANT
+            }.onFailure { err ->
+                _errorBanner.value = err.localizedMessage ?: "Failed to create conversation."
+            }
+        }
+    }
+
+    fun selectConversation(conversationId: String) {
+        cancelActiveGeneration()
+        _activeConversationId.value = conversationId
+        _selectedTab.value = JarvisTab.ASSISTANT
+    }
+
+    fun deleteConversation(conversationId: String) {
+        viewModelScope.launch {
+            if (_activeConversationId.value == conversationId) {
+                _activeConversationId.value = null
+            }
+            repository.deleteConversation(currentUserId, conversationId).onFailure {
+                _errorBanner.value = it.localizedMessage ?: "Could not delete conversation."
+            }
+        }
+    }
+
+    fun clearAllConversations() {
+        viewModelScope.launch {
+            _activeConversationId.value = null
+            repository.clearAllConversations(currentUserId).onSuccess {
+                _statusBanner.value = "All conversation history cleared."
+            }.onFailure {
+                _errorBanner.value = it.localizedMessage ?: "Failed to clear history."
+            }
+        }
+    }
+
+    // --- ATTACHMENTS FOR VISION ---
+
+    fun attachImagesFromUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val added = mutableListOf<PendingAttachment>()
+            for ((index, uri) in uris.take(4).withIndex()) {
+                val bmp = ImageStorageHelper.decodeScaledBitmap(context, uri)
+                if (bmp != null) {
+                    added.add(PendingAttachment(bitmap = bmp, label = "Image ${index + 1}"))
+                }
+            }
+            if (added.isNotEmpty()) {
+                _pendingAttachments.value = (_pendingAttachments.value + added).take(4)
+            } else {
+                _errorBanner.value = "Could not decode the selected image."
+            }
+        }
+    }
+
+    fun removePendingAttachment(id: String) {
+        _pendingAttachments.value = _pendingAttachments.value.filterNot { it.id == id }
+    }
+
+    // --- MAIN MESSAGE & UNIVERSAL COMMAND PIPELINE ---
+
+    fun sendMessage(rawText: String, fromVoice: Boolean = false) {
+        val text = rawText.trim()
+        val attachments = _pendingAttachments.value
+        if (text.isBlank() && attachments.isEmpty()) return
+
+        _errorBanner.value = null
+        stopSpeaking()
+        activeInferenceJob?.cancel()
+
+        activeInferenceJob = viewModelScope.launch {
+            val profile = currentProfile()
+            val convId = ensureActiveConversationId(profile.preferredLanguage) ?: return@launch
+            val userDisplayPrompt = if (text.isNotBlank()) text else "Analyze the attached image(s)."
+
+            // Save user message
+            val userMsgRes = repository.appendMessage(
+                userId = currentUserId,
+                conversationId = convId,
+                message = ChatMessage(
+                    userId = currentUserId,
+                    conversationId = convId,
+                    role = "user",
+                    content = userDisplayPrompt,
+                    messageType = if (attachments.isNotEmpty()) "vision" else "text"
+                ),
+                updatedTitle = if (currentMessages().isEmpty()) userDisplayPrompt.take(44) else null,
+                languageMode = profile.preferredLanguage
+            )
+            val userMsgId = userMsgRes.getOrNull()
+            if (userMsgId != null && attachments.isNotEmpty()) {
+                val savedPath = ImageStorageHelper.saveBitmapToPrivateCache(
+                    context,
+                    userMsgId,
+                    attachments.first().bitmap
+                )
+                if (savedPath != null) recordLocalImagePath(userMsgId, savedPath)
+            }
+            _pendingAttachments.value = emptyList()
+
+            try {
+                // If images are attached, go straight to Multimodal Vision Analysis
+                if (attachments.isNotEmpty()) {
+                    runVisionTurn(
+                        convId = convId,
+                        prompt = userDisplayPrompt,
+                        bitmaps = attachments.map { it.bitmap },
+                        profile = profile
+                    )
+                    return@launch
+                }
+
+                _isThinking.value = true
+                val decision = aiEngine.classifyIntent(text)
+                Log.d(TAG, "Classified intent: $decision")
+
+                when (decision.intent) {
+                    "stop_speaking" -> {
+                        stopSpeaking()
+                        _isThinking.value = false
+                        appendAssistantReply(convId, "Standing by, ${profile.displayName}.", "action", "TTS_STOPPED", emptyList(), speak = false)
+                    }
+
+                    "open_instagram_reels" -> {
+                        val res = deviceController.openInstagramReels()
+                        handleDeviceActionReply(convId, res, profile)
+                    }
+
+                    "open_youtube_shorts" -> {
+                        val res = deviceController.openYouTubeShorts()
+                        handleDeviceActionReply(convId, res, profile)
+                    }
+
+                    "open_app" -> {
+                        val target = decision.target.ifBlank { text }
+                        val res = deviceController.openAppByName(target)
+                        handleDeviceActionReply(convId, res, profile)
+                    }
+
+                    "open_camera" -> {
+                        handleDeviceActionReply(convId, deviceController.openCamera(), profile)
+                    }
+
+                    "open_dialer" -> {
+                        handleDeviceActionReply(convId, deviceController.openDialer(decision.target), profile)
+                    }
+
+                    "open_settings" -> {
+                        handleDeviceActionReply(convId, deviceController.openSystemSettings(), profile)
+                    }
+
+                    "media_next" -> {
+                        handleDeviceActionReply(convId, deviceController.performMediaGesture("next"), profile)
+                    }
+
+                    "media_previous" -> {
+                        handleDeviceActionReply(convId, deviceController.performMediaGesture("previous"), profile)
+                    }
+
+                    "media_pause_resume" -> {
+                        handleDeviceActionReply(convId, deviceController.performMediaGesture("pause_resume"), profile)
+                    }
+
+                    "media_like" -> {
+                        handleDeviceActionReply(convId, deviceController.performMediaGesture("like"), profile)
+                    }
+
+                    "switch_language" -> {
+                        val lang = LanguageMode.fromString(decision.target)
+                        repository.updateUserProfile(currentUserId, preferredLanguage = lang.displayName)
+                        _isThinking.value = false
+                        val reply = when (lang) {
+                            LanguageMode.HINDI -> "बिल्कुल, मैं अब हिंदी में बात करूँगा।"
+                            LanguageMode.HINGLISH -> "Done! Ab se hum Hinglish mein baat karenge."
+                            LanguageMode.ENGLISH -> "Understood. Switching primary communication to English."
+                        }
+                        appendAssistantReply(convId, reply, "action", "LANG_${lang.name}", emptyList(), speak = profile.voiceEnabled)
+                    }
+
+                    "save_memory" -> {
+                        val key = decision.target.ifBlank { "Preference" }
+                        val value = decision.detail.ifBlank { text }
+                        repository.addMemory(currentUserId, key, value, "preference")
+                        _isThinking.value = false
+                        appendAssistantReply(
+                            convId,
+                            "Saved to your personal memory bank: **$key** → $value",
+                            "action",
+                            "MEMORY_SAVED",
+                            emptyList(),
+                            speak = profile.voiceEnabled
+                        )
+                    }
+
+                    "open_game" -> {
+                        val game = when {
+                            "chess" in decision.target.lowercase() -> "chess"
+                            "connect" in decision.target.lowercase() -> "connect4"
+                            "tic" in decision.target.lowercase() -> "tictactoe"
+                            "cyber" in decision.target.lowercase() || "grid" in decision.target.lowercase() -> "cybergrid"
+                            else -> "chess"
+                        }
+                        _selectedGameType.value = game
+                        _selectedTab.value = JarvisTab.ARENA
+                        _isThinking.value = false
+                        appendAssistantReply(
+                            convId,
+                            "Launching AI Tactical Arena (${game.uppercase()}). Ready for your opening move.",
+                            "game",
+                            "ARENA_${game.uppercase()}",
+                            emptyList(),
+                            speak = profile.voiceEnabled
+                        )
+                    }
+
+                    "generate_image" -> {
+                        _isThinking.value = false
+                        generateAiImage(
+                            prompt = decision.target.ifBlank { text },
+                            style = ImageArtStyle.REALISTIC,
+                            widescreen = false
+                        )
+                    }
+
+                    "generate_video" -> {
+                        _isThinking.value = false
+                        val prompt = decision.target.ifBlank { text }
+                        val msg = buildString {
+                            appendLine("True text-to-video synthesis (e.g., Google Veo MP4 generation) requires a separate server-side Vertex AI / Veo long-running video API endpoint, which is not yet exposed on the client-side Firebase AI Logic Android SDK.")
+                            appendLine()
+                            appendLine("I will never fake a video render. However, if you'd like, open the **Video Studio** button below to inspect the Veo integration requirements or generate an **AI Concept Keyframe** for \"$prompt\" using Gemini Nano Banana 2.1.")
+                        }
+                        appendAssistantReply(convId, msg, "video_info", "VEO_API_REQUIRED", emptyList(), speak = profile.voiceEnabled)
+                    }
+
+                    "live_weather" -> {
+                        val weatherRes = webTools.fetchLiveWeather(decision.target)
+                        weatherRes.onSuccess { live ->
+                            runStreamingChatTurn(convId, text, profile, live.summaryContext, live.sourceLinks, "search", "LIVE_WEATHER")
+                        }.onFailure { err ->
+                            _isThinking.value = false
+                            appendAssistantReply(
+                                convId,
+                                "Live weather lookup failed: ${err.localizedMessage ?: "Network unavailable"}. Please check your connection and try again.",
+                                "search",
+                                "WEATHER_ERROR",
+                                emptyList(),
+                                speak = profile.voiceEnabled
+                            )
+                        }
+                    }
+
+                    "live_search" -> {
+                        val searchQuery = decision.target.ifBlank { text }
+                        val searchRes = webTools.searchWeb(searchQuery)
+                        searchRes.onSuccess { live ->
+                            runStreamingChatTurn(convId, text, profile, live.summaryContext, live.sourceLinks, "search", "LIVE_WEB")
+                        }.onFailure {
+                            // Fall back to Gemini general knowledge while explicitly noting live search returned no snippets
+                            runStreamingChatTurn(
+                                convId,
+                                text,
+                                profile,
+                                "Note: Live web search returned no snippets for '$searchQuery'. Answer from general knowledge and explicitly clarify that this is not live real-time data.",
+                                emptyList(),
+                                "text",
+                                null
+                            )
+                        }
+                    }
+
+                    else -> {
+                        runStreamingChatTurn(convId, text, profile, null, emptyList(), "text", null)
+                    }
+                }
+            } catch (e: TimeoutCancellationException) {
+                _isThinking.value = false
+                _streamingReply.value = null
+                _errorBanner.value = "JARVIS neural link timed out. Please try again."
+            } catch (e: CancellationException) {
+                _isThinking.value = false
+                _streamingReply.value = null
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "JARVIS inference failed", e)
+                _isThinking.value = false
+                _streamingReply.value = null
+                _errorBanner.value = e.localizedMessage ?: "An unexpected error occurred."
+            }
+        }
+    }
+
+    private suspend fun runStreamingChatTurn(
+        convId: String,
+        prompt: String,
+        profile: UserProfile,
+        liveContext: String?,
+        sources: List<String>,
+        messageType: String,
+        actionTag: String?
+    ) {
+        val history = currentMessages()
+        val memories = currentMemories()
+        var finalReply = ""
+
+        aiEngine.streamChatReply(
+            userPrompt = prompt,
+            history = history,
+            memories = memories,
+            userName = profile.displayName,
+            languageMode = LanguageMode.fromString(profile.preferredLanguage),
+            modelMode = AiModelMode.fromId(profile.aiModelMode),
+            liveContext = liveContext
+        ).collect { event ->
+            when (event) {
+                is StreamChunkEvent.Delta -> {
+                    _isThinking.value = false
+                    _streamingReply.value = event.accumulatedText
+                }
+                is StreamChunkEvent.Completed -> {
+                    finalReply = event.fullText
+                }
+            }
+        }
+
+        _isThinking.value = false
+        _streamingReply.value = null
+        if (finalReply.isNotBlank()) {
+            appendAssistantReply(convId, finalReply, messageType, actionTag, sources, speak = profile.voiceEnabled)
+        }
+    }
+
+    private suspend fun runVisionTurn(
+        convId: String,
+        prompt: String,
+        bitmaps: List<Bitmap>,
+        profile: UserProfile
+    ) {
+        _isThinking.value = true
+        var finalReply = ""
+        aiEngine.streamVisionAnalysis(
+            bitmaps = bitmaps,
+            userPrompt = prompt,
+            userName = profile.displayName,
+            languageMode = LanguageMode.fromString(profile.preferredLanguage),
+            memories = currentMemories()
+        ).collect { event ->
+            when (event) {
+                is StreamChunkEvent.Delta -> {
+                    _isThinking.value = false
+                    _streamingReply.value = event.accumulatedText
+                }
+                is StreamChunkEvent.Completed -> {
+                    finalReply = event.fullText
+                }
+            }
+        }
+        _isThinking.value = false
+        _streamingReply.value = null
+        if (finalReply.isNotBlank()) {
+            appendAssistantReply(convId, finalReply, "vision", "VISION_ANALYSIS", emptyList(), speak = profile.voiceEnabled)
+        }
+    }
+
+    fun generateAiImage(
+        prompt: String,
+        style: ImageArtStyle,
+        widescreen: Boolean = false,
+        referenceBitmap: Bitmap? = null
+    ) {
+        val cleanPrompt = prompt.trim()
+        if (cleanPrompt.isBlank()) return
+        _errorBanner.value = null
+        stopSpeaking()
+
+        viewModelScope.launch {
+            val profile = currentProfile()
+            val convId = ensureActiveConversationId(profile.preferredLanguage) ?: return@launch
+            _isGeneratingImage.value = true
+            try {
+                val bitmap = aiEngine.generateImage(cleanPrompt, style, widescreen, referenceBitmap)
+                val replyText = "Generated ${style.label} artwork for: \"$cleanPrompt\""
+                val msgId = repository.appendMessage(
+                    userId = currentUserId,
+                    conversationId = convId,
+                    message = ChatMessage(
+                        userId = currentUserId,
+                        conversationId = convId,
+                        role = "model",
+                        content = replyText,
+                        messageType = "image_gen",
+                        actionTag = "NANO_BANANA_${style.name}"
+                    ),
+                    languageMode = profile.preferredLanguage
+                ).getOrNull()
+
+                if (msgId != null) {
+                    val savedPath = ImageStorageHelper.saveBitmapToPrivateCache(context, msgId, bitmap)
+                    if (savedPath != null) recordLocalImagePath(msgId, savedPath)
+                }
+                if (profile.voiceEnabled) {
+                    ttsManager.speak("Image synthesis complete, ${profile.displayName}.")
+                }
+            } catch (e: TimeoutCancellationException) {
+                _errorBanner.value = "Image generation timed out after 60 seconds. Please try again."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Image generation failed", e)
+                _errorBanner.value = e.localizedMessage ?: "Image generation failed."
+            } finally {
+                _isGeneratingImage.value = false
+            }
+        }
+    }
+
+    // --- VOICE CONTROLS ---
+
+    fun toggleWakeWordService(enable: Boolean) {
+        val profile = currentProfile()
+        val lang = LanguageMode.fromString(profile.preferredLanguage)
+        viewModelScope.launch {
+            repository.updateUserProfile(currentUserId, wakeWordEnabled = enable)
+        }
+        if (enable) {
+            JarvisVoiceService.startWakeWordMode(context, lang.localeTag)
+            _statusBanner.value = "Hey JARVIS wake-word listening enabled."
+        } else {
+            JarvisVoiceService.stopService(context)
+            _statusBanner.value = "Background wake-word listening paused."
+        }
+    }
+
+    fun startSingleVoiceListen() {
+        stopSpeaking()
+        val lang = LanguageMode.fromString(currentProfile().preferredLanguage)
+        JarvisVoiceService.startActiveCommand(context, lang.localeTag)
+    }
+
+    // --- PROFILE & MEMORY ACTIONS ---
+
+    fun updateProfileSettings(
+        displayName: String? = null,
+        preferredLanguage: String? = null,
+        voiceEnabled: Boolean? = null,
+        ttsPitch: Double? = null,
+        ttsSpeed: Double? = null,
+        aiModelMode: String? = null
+    ) {
+        viewModelScope.launch {
+            repository.updateUserProfile(
+                userId = currentUserId,
+                displayName = displayName,
+                preferredLanguage = preferredLanguage,
+                voiceEnabled = voiceEnabled,
+                ttsPitch = ttsPitch,
+                ttsSpeed = ttsSpeed,
+                aiModelMode = aiModelMode
+            ).onFailure {
+                _errorBanner.value = it.localizedMessage ?: "Failed to update settings."
+            }
+        }
+    }
+
+    fun addMemory(key: String, value: String, category: String) {
+        viewModelScope.launch {
+            repository.addMemory(currentUserId, key, value, category).onFailure {
+                _errorBanner.value = it.localizedMessage ?: "Could not save memory."
+            }
+        }
+    }
+
+    fun deleteMemory(memoryId: String) {
+        viewModelScope.launch {
+            repository.deleteMemory(currentUserId, memoryId).onFailure {
+                _errorBanner.value = it.localizedMessage ?: "Could not delete memory."
+            }
+        }
+    }
+
+    fun clearAllMemories() {
+        viewModelScope.launch {
+            repository.clearAllMemories(currentUserId).onSuccess {
+                _statusBanner.value = "All personal memories erased."
+            }.onFailure {
+                _errorBanner.value = it.localizedMessage ?: "Could not erase memories."
+            }
+        }
+    }
+
+    // --- GAMES ARENA ---
+
+    fun recordGameOutcome(gameType: String, difficulty: String, outcome: String, movesCount: Int, summary: String) {
+        viewModelScope.launch {
+            repository.saveGameRecord(
+                currentUserId,
+                GameRecord(
+                    userId = currentUserId,
+                    gameType = gameType,
+                    difficulty = difficulty,
+                    outcome = outcome,
+                    movesCount = movesCount.toLong(),
+                    summary = summary
+                )
+            )
+        }
+    }
+
+    suspend fun askGameTacticalAdvice(gameDescription: String): Result<String> {
+        return try {
+            val profile = currentProfile()
+            val buffer = StringBuilder()
+            aiEngine.streamChatReply(
+                userPrompt = "I'm playing a match right now. Give me a crisp, smart 2-sentence tactical suggestion for this position:\n$gameDescription",
+                history = emptyList(),
+                memories = emptyList(),
+                userName = profile.displayName,
+                languageMode = LanguageMode.fromString(profile.preferredLanguage),
+                modelMode = AiModelMode.FAST
+            ).collect { ev ->
+                if (ev is StreamChunkEvent.Completed) buffer.append(ev.fullText)
+            }
+            Result.success(buffer.toString())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    // --- HELPERS ---
+
+    private suspend fun handleDeviceActionReply(
+        convId: String,
+        result: DeviceActionResult,
+        profile: UserProfile
+    ) {
+        _isThinking.value = false
+        when (result) {
+            is DeviceActionResult.Executed -> {
+                appendAssistantReply(convId, result.message, "action", result.actionTag, emptyList(), speak = profile.voiceEnabled)
+            }
+            is DeviceActionResult.NeedsPermission -> {
+                _accessibilityPromptNeeded.value = true
+                appendAssistantReply(convId, result.message, "action", result.actionTag, emptyList(), speak = profile.voiceEnabled)
+            }
+            is DeviceActionResult.Unavailable -> {
+                appendAssistantReply(convId, result.message, "action", result.actionTag, emptyList(), speak = profile.voiceEnabled)
+            }
+        }
+    }
+
+    private suspend fun appendAssistantReply(
+        convId: String,
+        content: String,
+        messageType: String,
+        actionTag: String?,
+        sources: List<String>,
+        speak: Boolean
+    ) {
+        repository.appendMessage(
+            userId = currentUserId,
+            conversationId = convId,
+            message = ChatMessage(
+                userId = currentUserId,
+                conversationId = convId,
+                role = "model",
+                content = content,
+                messageType = messageType,
+                actionTag = actionTag,
+                sources = sources
+            )
+        )
+        if (speak) {
+            ttsManager.speak(content)
+        }
+    }
+
+    private suspend fun ensureActiveConversationId(language: String): String? {
+        val current = _activeConversationId.value
+        if (!current.isNullOrBlank()) return current
+        val created = repository.createConversation(currentUserId, "New Session", language)
+        return created.getOrElse {
+            _errorBanner.value = it.localizedMessage ?: "Could not start conversation."
+            null
+        }.also { id ->
+            _activeConversationId.value = id
+        }
+    }
+
+    private fun currentProfile(): UserProfile =
+        (userProfileState.value as? UiState.Success)?.data
+            ?: UserProfile(userId = currentUserId, displayName = defaultDisplayName)
+
+    private fun currentMemories(): List<UserMemory> =
+        (memoriesState.value as? UiState.Success)?.data.orEmpty()
+
+    private fun currentMessages(): List<ChatMessage> =
+        (activeMessagesState.value as? UiState.Success)?.data.orEmpty()
+
+    private fun unwrapFirestoreError(error: Throwable): String? {
+        val firestoreError = generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        if (firestoreError == null && error is CancellationException) return null
+        return (firestoreError ?: error).message ?: "Database synchronization error."
+    }
+
+    private fun recordLocalImagePath(messageId: String, path: String) {
+        imagePrefs.edit().putString(messageId, path).apply()
+        _localImagePaths.value = _localImagePaths.value + (messageId to path)
+    }
+
+    private fun loadSavedImagePaths(): Map<String, String> =
+        imagePrefs.all.mapNotNull { (k, v) ->
+            val str = v as? String ?: return@mapNotNull null
+            k to str
+        }.toMap()
+}

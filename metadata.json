@@ -1,0 +1,6 @@
+{
+  "name": "Jarvis",
+  "description": "Futuristic personal AI assistant powered by Gemini with animated voice orb, wake-word and continuous voice control, multimodal vision, AI image generation, device app automation, live web answers, persistent memory, and an intelligent AI game opponent.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

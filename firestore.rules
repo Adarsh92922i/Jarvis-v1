@@ -1,0 +1,233 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidUserProfile(data) {
+      return data.userId is string &&
+             data.userId.size() >= 1 &&
+             data.userId.size() <= 128 &&
+             data.userId == request.auth.uid &&
+             data.displayName is string &&
+             data.displayName.size() >= 1 &&
+             data.displayName.size() <= 80 &&
+             data.preferredLanguage in ['English', 'Hindi', 'Hinglish'] &&
+             data.voiceEnabled is bool &&
+             data.wakeWordEnabled is bool &&
+             data.ttsPitch is number &&
+             data.ttsPitch >= 0.5 &&
+             data.ttsPitch <= 1.5 &&
+             data.ttsSpeed is number &&
+             data.ttsSpeed >= 0.5 &&
+             data.ttsSpeed <= 2.0 &&
+             data.aiModelMode in ['balanced', 'fast', 'deep'] &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidMemory(data) {
+      return data.userId is string &&
+             data.userId.size() >= 1 &&
+             data.userId.size() <= 128 &&
+             data.userId == request.auth.uid &&
+             data.key is string &&
+             data.key.size() >= 1 &&
+             data.key.size() <= 60 &&
+             data.value is string &&
+             data.value.size() >= 1 &&
+             data.value.size() <= 400 &&
+             data.category in ['preference', 'personal', 'routine'] &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidConversation(data) {
+      return data.userId is string &&
+             data.userId.size() >= 1 &&
+             data.userId.size() <= 128 &&
+             data.userId == request.auth.uid &&
+             data.title is string &&
+             data.title.size() >= 1 &&
+             data.title.size() <= 120 &&
+             data.preview is string &&
+             data.preview.size() <= 240 &&
+             data.languageMode in ['English', 'Hindi', 'Hinglish'] &&
+             data.messageCount is int &&
+             data.messageCount >= 0 &&
+             data.messageCount <= 10000 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidMessage(data, conversationId) {
+      return data.userId is string &&
+             data.userId.size() >= 1 &&
+             data.userId.size() <= 128 &&
+             data.userId == request.auth.uid &&
+             data.conversationId is string &&
+             data.conversationId == conversationId &&
+             data.conversationId.size() <= 128 &&
+             data.role in ['user', 'model', 'system'] &&
+             data.content is string &&
+             data.content.size() >= 1 &&
+             data.content.size() <= 20000 &&
+             data.messageType in ['text', 'image_gen', 'vision', 'action', 'search', 'game', 'video_info'] &&
+             (!('actionTag' in data) || (data.actionTag is string && data.actionTag.size() <= 120)) &&
+             (!('sources' in data) || (data.sources is list && data.sources.size() <= 8 && (data.sources.size() == 0 || (data.sources[0] is string && data.sources[0].size() <= 500)))) &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time;
+    }
+
+    function isValidGameRecord(data) {
+      return data.userId is string &&
+             data.userId.size() >= 1 &&
+             data.userId.size() <= 128 &&
+             data.userId == request.auth.uid &&
+             data.gameType in ['chess', 'connect4', 'tictactoe', 'cybergrid'] &&
+             data.difficulty in ['easy', 'tactical', 'grandmaster'] &&
+             data.outcome in ['win', 'loss', 'draw'] &&
+             data.movesCount is int &&
+             data.movesCount >= 0 &&
+             data.movesCount <= 500 &&
+             data.summary is string &&
+             data.summary.size() >= 1 &&
+             data.summary.size() <= 300 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'preferredLanguage',
+                         'voiceEnabled', 'wakeWordEnabled', 'ttsPitch',
+                         'ttsSpeed', 'aiModelMode', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'preferredLanguage',
+                         'voiceEnabled', 'wakeWordEnabled', 'ttsPitch',
+                         'ttsSpeed', 'aiModelMode', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserProfile(incoming());
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'preferredLanguage', 'voiceEnabled',
+                         'wakeWordEnabled', 'ttsPitch', 'ttsSpeed',
+                         'aiModelMode', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /memories/{memoryId} {
+        allow get: if isOwner(userId) && isValidId(memoryId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(memoryId) &&
+                         incoming().keys().hasAll(['userId', 'key', 'value', 'category', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'key', 'value', 'category', 'createdAt', 'updatedAt']) &&
+                         isValidMemory(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(memoryId) &&
+                         isValidMemory(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['key', 'value', 'category', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(memoryId);
+      }
+
+      match /conversations/{conversationId} {
+        allow get: if isOwner(userId) && isValidId(conversationId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(conversationId) &&
+                         incoming().keys().hasAll(['userId', 'title', 'preview', 'languageMode', 'messageCount', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'title', 'preview', 'languageMode', 'messageCount', 'createdAt', 'updatedAt']) &&
+                         isValidConversation(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(conversationId) &&
+                         isValidConversation(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'preview', 'languageMode', 'messageCount', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(conversationId);
+
+        match /messages/{messageId} {
+          allow get: if isOwner(userId) && isValidId(conversationId) && isValidId(messageId);
+          allow list: if isOwner(userId) && isValidId(conversationId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(conversationId) &&
+                           isValidId(messageId) &&
+                           incoming().keys().hasAll(['userId', 'conversationId', 'role', 'content', 'messageType', 'createdAt']) &&
+                           incoming().keys().hasOnly(['userId', 'conversationId', 'role', 'content', 'messageType', 'actionTag', 'sources', 'createdAt']) &&
+                           isValidMessage(incoming(), conversationId) &&
+                           (exists(/databases/$(database)/documents/users/$(userId)/conversations/$(conversationId)) ||
+                            existsAfter(/databases/$(database)/documents/users/$(userId)/conversations/$(conversationId)));
+
+          allow update: if false;
+
+          allow delete: if isOwner(userId) && isValidId(conversationId) && isValidId(messageId);
+        }
+      }
+
+      match /gameRecords/{gameId} {
+        allow get: if isOwner(userId) && isValidId(gameId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(gameId) &&
+                         incoming().keys().hasAll(['userId', 'gameType', 'difficulty', 'outcome', 'movesCount', 'summary', 'createdAt']) &&
+                         incoming().keys().hasOnly(['userId', 'gameType', 'difficulty', 'outcome', 'movesCount', 'summary', 'createdAt']) &&
+                         isValidGameRecord(incoming());
+
+        allow update: if false;
+
+        allow delete: if isOwner(userId) && isValidId(gameId);
+      }
+    }
+  }
+}

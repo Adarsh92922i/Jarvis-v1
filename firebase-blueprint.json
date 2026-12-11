@@ -1,0 +1,246 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User preferences, voice controls, and JARVIS assistant configuration.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name or preferred address."
+        },
+        "preferredLanguage": {
+          "type": "string",
+          "enum": ["English", "Hindi", "Hinglish"],
+          "description": "Primary conversational language mode."
+        },
+        "voiceEnabled": {
+          "type": "boolean",
+          "description": "Whether spoken Text-to-Speech responses are enabled."
+        },
+        "wakeWordEnabled": {
+          "type": "boolean",
+          "description": "Whether hands-free Hey JARVIS listening service is enabled."
+        },
+        "ttsPitch": {
+          "type": "number",
+          "description": "TTS voice pitch multiplier between 0.5 and 1.5."
+        },
+        "ttsSpeed": {
+          "type": "number",
+          "description": "TTS speech rate multiplier between 0.5 and 2.0."
+        },
+        "aiModelMode": {
+          "type": "string",
+          "enum": ["balanced", "fast", "deep"],
+          "description": "Gemini thinking/latency profile."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was last updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "preferredLanguage",
+        "voiceEnabled",
+        "wakeWordEnabled",
+        "ttsPitch",
+        "ttsSpeed",
+        "aiModelMode",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserMemory": {
+      "title": "UserMemory",
+      "description": "User-approved personal memory or preference remembered by JARVIS.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "key": {
+          "type": "string",
+          "description": "Short label for the remembered preference or fact."
+        },
+        "value": {
+          "type": "string",
+          "description": "Detailed memory value."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["preference", "personal", "routine"],
+          "description": "Memory category."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Update server timestamp."
+        }
+      },
+      "required": ["userId", "key", "value", "category", "createdAt", "updatedAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "A persistent JARVIS conversation thread.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "title": {
+          "type": "string",
+          "description": "Short conversation title."
+        },
+        "preview": {
+          "type": "string",
+          "description": "Latest message preview."
+        },
+        "languageMode": {
+          "type": "string",
+          "enum": ["English", "Hindi", "Hinglish"],
+          "description": "Language used in this conversation."
+        },
+        "messageCount": {
+          "type": "integer",
+          "description": "Total number of messages in the thread."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last activity server timestamp."
+        }
+      },
+      "required": ["userId", "title", "preview", "languageMode", "messageCount", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "An individual message inside a JARVIS conversation.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "conversationId": {
+          "type": "string",
+          "description": "Parent conversation document ID."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "model", "system"],
+          "description": "Sender role."
+        },
+        "content": {
+          "type": "string",
+          "description": "Text content of the message."
+        },
+        "messageType": {
+          "type": "string",
+          "enum": ["text", "image_gen", "vision", "action", "search", "game", "video_info"],
+          "description": "Semantic message classification."
+        },
+        "actionTag": {
+          "type": "string",
+          "description": "Optional device action or status badge."
+        },
+        "sources": {
+          "type": "string",
+          "description": "Optional bounded list of source URLs."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp."
+        }
+      },
+      "required": ["userId", "conversationId", "role", "content", "messageType", "createdAt"]
+    },
+    "GameRecord": {
+      "title": "GameRecord",
+      "description": "Outcome record for an AI Gaming Mode match against JARVIS.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the player."
+        },
+        "gameType": {
+          "type": "string",
+          "enum": ["chess", "connect4", "tictactoe", "cybergrid"],
+          "description": "Game played."
+        },
+        "difficulty": {
+          "type": "string",
+          "enum": ["easy", "tactical", "grandmaster"],
+          "description": "AI opponent difficulty."
+        },
+        "outcome": {
+          "type": "string",
+          "enum": ["win", "loss", "draw"],
+          "description": "Player result."
+        },
+        "movesCount": {
+          "type": "integer",
+          "description": "Total moves played in the match."
+        },
+        "summary": {
+          "type": "string",
+          "description": "Match summary or tactical note."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp."
+        }
+      },
+      "required": ["userId", "gameType", "difficulty", "outcome", "movesCount", "summary", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Per-user JARVIS profile and preferences."
+    },
+    "/users/{userId}/memories/{memoryId}": {
+      "schema": { "$ref": "#/entities/UserMemory" },
+      "description": "User-approved memory facts stored for personalization."
+    },
+    "/users/{userId}/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "Persistent JARVIS chat threads."
+    },
+    "/users/{userId}/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Messages belonging to a JARVIS conversation."
+    },
+    "/users/{userId}/gameRecords/{gameId}": {
+      "schema": { "$ref": "#/entities/GameRecord" },
+      "description": "AI Gaming Mode match history and win/loss stats."
+    }
+  }
+}

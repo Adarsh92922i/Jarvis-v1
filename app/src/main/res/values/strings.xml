@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">Jarvis</string>
+    <string name="accessibility_service_label">JARVIS Voice Automation</string>
+    <string name="accessibility_service_description">Enables JARVIS to perform voice-requested navigation gestures such as scrolling Instagram Reels, YouTube Shorts, pausing playback, or tapping Like when explicitly instructed.</string>
+    <string name="voice_channel_name">JARVIS Voice Assistant</string>
+    <string name="voice_channel_desc">Shows active microphone listening status when Hey JARVIS wake-word mode is enabled.</string>
+    <string name="sign_in_google">Sign in with Google</string>
+    <string name="orb_cd">JARVIS animated holographic core orb</string>
+    <string name="tab_assistant">Core</string>
+    <string name="tab_arena">Arena</string>
+    <string name="tab_memory">Memory</string>
+    <string name="tab_settings">Systems</string>
+</resources>
