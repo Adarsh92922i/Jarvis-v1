@@ -273,9 +273,20 @@ class DeviceActionController(private val context: Context) {
     private fun launchPackage(packageName: String): Boolean {
         return try {
             val intent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return false
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(intent)
-            true
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            try {
+                context.startActivity(intent)
+                true
+            } catch (bgEx: Exception) {
+                val accService = JarvisAccessibilityService.instance
+                if (accService != null) {
+                    accService.startActivity(intent)
+                    true
+                } else {
+                    Log.e(TAG, "Failed launching package $packageName", bgEx)
+                    false
+                }
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Failed launching package $packageName", e)
             false

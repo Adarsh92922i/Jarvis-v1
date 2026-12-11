@@ -1,5 +1,7 @@
 package com.example.voice
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,7 +9,11 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -18,14 +24,24 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlin.math.sqrt
 
 private const val TAG = "JarvisVoiceService"
 private const val CHANNEL_ID = "jarvis_voice_channel"
@@ -47,11 +63,16 @@ sealed interface VoiceEvent {
 class JarvisVoiceService : Service() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
     private var speechRecognizer: SpeechRecognizer? = null
+    private var vadJob: Job? = null
+    @Volatile
     private var currentMode: VoiceListeningMode = VoiceListeningMode.OFF
+    @Volatile
+    private var isRecognizerActive: Boolean = false
     private var languageTag: String = "en-IN"
     private var consecutiveErrors = 0
-    private var isRestartScheduled = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -69,7 +90,7 @@ class JarvisVoiceService : Service() {
             }
             ACTION_START_WAKE_WORD -> {
                 languageTag = intent.getStringExtra(EXTRA_LANGUAGE_TAG) ?: "en-IN"
-                promoteForeground("Listening for \"Hey JARVIS\"")
+                promoteForeground("Standby: Say \"Hey JARVIS\"")
                 startMode(VoiceListeningMode.WAKE_WORD_STANDBY)
             }
             ACTION_START_ACTIVE_LISTEN -> {
@@ -82,6 +103,7 @@ class JarvisVoiceService : Service() {
                 _listeningMode.value = VoiceListeningMode.OFF
                 _partialTranscript.value = ""
                 _rmsLevel.value = 0f
+                stopVadMonitor()
                 cancelRecognizer()
             }
         }
@@ -93,10 +115,14 @@ class JarvisVoiceService : Service() {
         currentMode = VoiceListeningMode.OFF
         _listeningMode.value = VoiceListeningMode.OFF
         _rmsLevel.value = 0f
+        stopVadMonitor()
+        serviceScope.cancel()
         mainHandler.removeCallbacksAndMessages(null)
         mainHandler.post {
-            speechRecognizer?.destroy()
-            speechRecognizer = null
+            runCatching {
+                speechRecognizer?.destroy()
+                speechRecognizer = null
+            }
         }
     }
 
@@ -114,17 +140,31 @@ class JarvisVoiceService : Service() {
     }
 
     private fun startMode(mode: VoiceListeningMode) {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            _events.tryEmit(VoiceEvent.Error("Microphone permission is required for voice control."))
+            stopSelf()
+            return
+        }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             _events.tryEmit(VoiceEvent.Error("Speech recognition service is unavailable on this device."))
             stopSelf()
             return
         }
+
         currentMode = mode
         _listeningMode.value = mode
         consecutiveErrors = 0
         mainHandler.removeCallbacksAndMessages(null)
-        isRestartScheduled = false
-        mainHandler.post { startRecognizerCycle() }
+
+        if (mode == VoiceListeningMode.ACTIVE_COMMAND) {
+            stopVadMonitor()
+            mainHandler.post { startRecognizerOnce() }
+        } else if (mode == VoiceListeningMode.WAKE_WORD_STANDBY) {
+            cancelRecognizer()
+            startSilentVadMonitor(initialCooldownMs = 300L)
+        }
     }
 
     private fun stopListeningInternal() {
@@ -132,6 +172,7 @@ class JarvisVoiceService : Service() {
         _listeningMode.value = VoiceListeningMode.OFF
         _partialTranscript.value = ""
         _rmsLevel.value = 0f
+        stopVadMonitor()
         mainHandler.removeCallbacksAndMessages(null)
         cancelRecognizer()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -142,7 +183,107 @@ class JarvisVoiceService : Service() {
         }
     }
 
+    private fun stopVadMonitor() {
+        vadJob?.cancel()
+        vadJob = null
+    }
+
+    /**
+     * Silent Voice Activity Detector using AudioRecord so wake-word standby NEVER plays
+     * Google SpeechRecognizer's start/stop beep sounds while waiting in a quiet room.
+     */
+    @SuppressLint("MissingPermission")
+    private fun startSilentVadMonitor(initialCooldownMs: Long = 800L) {
+        stopVadMonitor()
+        if (currentMode != VoiceListeningMode.WAKE_WORD_STANDBY) return
+
+        vadJob = serviceScope.launch {
+            if (initialCooldownMs > 0L) delay(initialCooldownMs)
+            if (!isActive || currentMode != VoiceListeningMode.WAKE_WORD_STANDBY || isRecognizerActive) return@launch
+
+            val sampleRate = 16000
+            val minBuf = AudioRecord.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            )
+            if (minBuf <= 0) {
+                Log.w(TAG, "AudioRecord invalid min buffer size: $minBuf")
+                return@launch
+            }
+
+            var recorder: AudioRecord? = null
+            try {
+                recorder = AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    maxOf(minBuf * 2, 4096)
+                )
+                if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+                    Log.w(TAG, "AudioRecord failed to initialize.")
+                    recorder.release()
+                    return@launch
+                }
+
+                recorder.startRecording()
+                val buffer = ShortArray(1024) // ~64ms frames
+                var consecutiveSpeechFrames = 0
+
+                while (isActive && currentMode == VoiceListeningMode.WAKE_WORD_STANDBY && !isRecognizerActive) {
+                    val read = recorder.read(buffer, 0, buffer.size)
+                    if (read <= 0) {
+                        delay(40L)
+                        continue
+                    }
+
+                    var sumSq = 0.0
+                    for (i in 0 until read) {
+                        val s = buffer[i].toDouble()
+                        sumSq += s * s
+                    }
+                    val rms = sqrt(sumSq / read)
+                    _rmsLevel.value = ((rms - 200.0) / 4000.0).toFloat().coerceIn(0f, 1f)
+
+                    // Ignore JARVIS's own TTS output so it never self-triggers
+                    if (isAssistantSpeaking) {
+                        consecutiveSpeechFrames = 0
+                        continue
+                    }
+
+                    // Require ~190ms (3 frames) of clear speech above background noise before invoking SpeechRecognizer
+                    if (rms > 1550.0) {
+                        consecutiveSpeechFrames++
+                        if (consecutiveSpeechFrames >= 3) {
+                            break
+                        }
+                    } else {
+                        consecutiveSpeechFrames = 0
+                    }
+                }
+            } catch (se: SecurityException) {
+                Log.e(TAG, "Microphone permission denied for VAD", se)
+                _events.tryEmit(VoiceEvent.Error("Microphone permission is required for voice control."))
+                return@launch
+            } catch (e: Exception) {
+                Log.w(TAG, "VAD loop interrupted", e)
+            } finally {
+                _rmsLevel.value = 0f
+                runCatching {
+                    recorder?.stop()
+                    recorder?.release()
+                }
+            }
+
+            if (isActive && currentMode == VoiceListeningMode.WAKE_WORD_STANDBY && !isRecognizerActive) {
+                mainHandler.post { startRecognizerOnce() }
+            }
+        }
+    }
+
     private fun cancelRecognizer() {
+        isRecognizerActive = false
         mainHandler.post {
             runCatching {
                 speechRecognizer?.cancel()
@@ -152,8 +293,9 @@ class JarvisVoiceService : Service() {
         }
     }
 
-    private fun startRecognizerCycle() {
-        if (currentMode == VoiceListeningMode.OFF) return
+    private fun startRecognizerOnce() {
+        if (currentMode == VoiceListeningMode.OFF || isRecognizerActive) return
+        isRecognizerActive = true
         try {
             speechRecognizer?.destroy()
             val recognizer = SpeechRecognizer.createSpeechRecognizer(this)
@@ -178,11 +320,13 @@ class JarvisVoiceService : Service() {
 
                 override fun onError(error: Int) {
                     _rmsLevel.value = 0f
+                    isRecognizerActive = false
                     handleRecognizerError(error)
                 }
 
                 override fun onResults(results: Bundle?) {
                     _rmsLevel.value = 0f
+                    isRecognizerActive = false
                     val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
                     val best = matches.firstOrNull()?.trim().orEmpty()
                     _partialTranscript.value = ""
@@ -197,7 +341,6 @@ class JarvisVoiceService : Service() {
                         .orEmpty()
                     if (partial.isNotBlank()) {
                         _partialTranscript.value = partial
-                        // Instant barge-in if user says "stop" while JARVIS speaks
                         val lower = partial.lowercase()
                         if (lower == "stop" || lower == "jarvis stop" || lower == "रुको" || lower == "रुक जाओ") {
                             _events.tryEmit(VoiceEvent.StopSpeechRequested)
@@ -214,36 +357,29 @@ class JarvisVoiceService : Service() {
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
                 putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
+                if (currentMode == VoiceListeningMode.WAKE_WORD_STANDBY) {
+                    putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
+                }
             }
             recognizer.startListening(intent)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start SpeechRecognizer", e)
-            scheduleRetry(1500L)
+            isRecognizerActive = false
+            returnToStandbyOrStop(cooldownMs = 1500L)
         }
     }
 
     private fun handleFinalTranscript(transcript: String) {
         if (transcript.isBlank()) {
-            if (currentMode == VoiceListeningMode.WAKE_WORD_STANDBY) {
-                scheduleRetry(450L)
-            } else {
-                currentMode = VoiceListeningMode.OFF
-                _listeningMode.value = VoiceListeningMode.OFF
-                stopSelf()
-            }
+            returnToStandbyOrStop(cooldownMs = 1200L)
             return
         }
 
         val lower = transcript.lowercase()
         if (lower == "stop" || lower == "jarvis stop" || lower == "stop speaking" || lower == "रुको" || lower == "बंद करो") {
             _events.tryEmit(VoiceEvent.StopSpeechRequested)
-            if (currentMode == VoiceListeningMode.WAKE_WORD_STANDBY) {
-                scheduleRetry(600L)
-            } else {
-                currentMode = VoiceListeningMode.OFF
-                _listeningMode.value = VoiceListeningMode.OFF
-                stopSelf()
-            }
+            returnToStandbyOrStop(cooldownMs = 1200L)
             return
         }
 
@@ -257,30 +393,20 @@ class JarvisVoiceService : Service() {
                 _events.tryEmit(VoiceEvent.WakeWordTriggered)
                 if (originalRemainder.length >= 2) {
                     _events.tryEmit(VoiceEvent.CommandRecognized(originalRemainder))
-                    // Keep listening after a slight pause for continuous conversation
-                    scheduleRetry(1200L)
+                    startSilentVadMonitor(initialCooldownMs = 1800L)
                 } else {
                     currentMode = VoiceListeningMode.ACTIVE_COMMAND
                     _listeningMode.value = VoiceListeningMode.ACTIVE_COMMAND
                     updateNotification("Yes Sir, listening...")
-                    scheduleRetry(250L)
+                    mainHandler.postDelayed({ startRecognizerOnce() }, 200L)
                 }
             } else {
-                scheduleRetry(450L)
+                // Speech did not contain wake word — go straight back to silent VAD (no beep loop!)
+                startSilentVadMonitor(initialCooldownMs = 1400L)
             }
         } else if (currentMode == VoiceListeningMode.ACTIVE_COMMAND) {
             _events.tryEmit(VoiceEvent.CommandRecognized(transcript))
-            // Return to standby if wake word was previously active, or stop if single push-to-talk
-            if (keepWakeWordActive) {
-                currentMode = VoiceListeningMode.WAKE_WORD_STANDBY
-                _listeningMode.value = VoiceListeningMode.WAKE_WORD_STANDBY
-                updateNotification("Listening for \"Hey JARVIS\"")
-                scheduleRetry(1400L)
-            } else {
-                currentMode = VoiceListeningMode.OFF
-                _listeningMode.value = VoiceListeningMode.OFF
-                stopSelf()
-            }
+            returnToStandbyOrStop(cooldownMs = 1800L)
         }
     }
 
@@ -289,22 +415,11 @@ class JarvisVoiceService : Service() {
         when (errorCode) {
             SpeechRecognizer.ERROR_NO_MATCH,
             SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
-                if (currentMode == VoiceListeningMode.WAKE_WORD_STANDBY) {
-                    scheduleRetry(650L)
-                } else if (keepWakeWordActive) {
-                    currentMode = VoiceListeningMode.WAKE_WORD_STANDBY
-                    _listeningMode.value = VoiceListeningMode.WAKE_WORD_STANDBY
-                    updateNotification("Listening for \"Hey JARVIS\"")
-                    scheduleRetry(700L)
-                } else {
-                    currentMode = VoiceListeningMode.OFF
-                    _listeningMode.value = VoiceListeningMode.OFF
-                    stopSelf()
-                }
+                returnToStandbyOrStop(cooldownMs = 1400L)
             }
             SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
                 consecutiveErrors++
-                scheduleRetry((800L * consecutiveErrors).coerceAtMost(3500L))
+                returnToStandbyOrStop(cooldownMs = (1200L * consecutiveErrors).coerceAtMost(4000L))
             }
             SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
                 _events.tryEmit(VoiceEvent.Error("Microphone permission is required for voice control."))
@@ -314,12 +429,10 @@ class JarvisVoiceService : Service() {
             SpeechRecognizer.ERROR_NETWORK,
             SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> {
                 consecutiveErrors++
-                if (consecutiveErrors <= 3) {
-                    scheduleRetry(1800L)
-                } else {
-                    _events.tryEmit(VoiceEvent.Error("Speech recognition network unavailable. Retrying standby."))
-                    scheduleRetry(5000L)
+                if (consecutiveErrors > 3) {
+                    _events.tryEmit(VoiceEvent.Error("Speech recognition network unavailable."))
                 }
+                returnToStandbyOrStop(cooldownMs = 3000L)
             }
             else -> {
                 consecutiveErrors++
@@ -328,21 +441,25 @@ class JarvisVoiceService : Service() {
                     stopListeningInternal()
                     stopSelf()
                 } else {
-                    scheduleRetry((1000L * consecutiveErrors).coerceAtMost(6000L))
+                    returnToStandbyOrStop(cooldownMs = (1500L * consecutiveErrors).coerceAtMost(5000L))
                 }
             }
         }
     }
 
-    private fun scheduleRetry(delayMs: Long) {
-        if (currentMode == VoiceListeningMode.OFF || isRestartScheduled) return
-        isRestartScheduled = true
-        mainHandler.postDelayed({
-            isRestartScheduled = false
-            if (currentMode != VoiceListeningMode.OFF) {
-                startRecognizerCycle()
-            }
-        }, delayMs)
+    private fun returnToStandbyOrStop(cooldownMs: Long) {
+        if (currentMode == VoiceListeningMode.OFF) return
+        if (keepWakeWordActive) {
+            currentMode = VoiceListeningMode.WAKE_WORD_STANDBY
+            _listeningMode.value = VoiceListeningMode.WAKE_WORD_STANDBY
+            updateNotification("Standby: Say \"Hey JARVIS\"")
+            startSilentVadMonitor(initialCooldownMs = cooldownMs)
+        } else {
+            currentMode = VoiceListeningMode.OFF
+            _listeningMode.value = VoiceListeningMode.OFF
+            stopListeningInternal()
+            stopSelf()
+        }
     }
 
     private fun createNotificationChannel() {
@@ -406,6 +523,9 @@ class JarvisVoiceService : Service() {
 
         @Volatile
         var keepWakeWordActive: Boolean = false
+
+        @Volatile
+        var isAssistantSpeaking: Boolean = false
 
         private val _listeningMode = MutableStateFlow(VoiceListeningMode.OFF)
         val listeningMode: StateFlow<VoiceListeningMode> = _listeningMode.asStateFlow()

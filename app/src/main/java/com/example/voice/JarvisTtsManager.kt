@@ -57,11 +57,13 @@ class JarvisTtsManager(context: Context) {
                 applyVoiceProfile(preferredLanguage, pitch, speechRate)
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
+                        JarvisVoiceService.isAssistantSpeaking = true
                         _isSpeaking.value = true
                         startEnergyModulation()
                     }
 
                     override fun onDone(utteranceId: String?) {
+                        JarvisVoiceService.isAssistantSpeaking = false
                         stopEnergyModulation()
                         _isSpeaking.value = false
                         onSpeechFinished?.invoke()
@@ -69,11 +71,13 @@ class JarvisTtsManager(context: Context) {
 
                     @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) {
+                        JarvisVoiceService.isAssistantSpeaking = false
                         stopEnergyModulation()
                         _isSpeaking.value = false
                     }
 
                     override fun onError(utteranceId: String?, errorCode: Int) {
+                        JarvisVoiceService.isAssistantSpeaking = false
                         stopEnergyModulation()
                         _isSpeaking.value = false
                     }
@@ -111,6 +115,7 @@ class JarvisTtsManager(context: Context) {
     }
 
     fun stop() {
+        JarvisVoiceService.isAssistantSpeaking = false
         stopEnergyModulation()
         _isSpeaking.value = false
         tts?.stop()

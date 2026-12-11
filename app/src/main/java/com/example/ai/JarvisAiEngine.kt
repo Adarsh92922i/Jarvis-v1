@@ -238,28 +238,106 @@ class JarvisAiEngine {
     }
 
     private fun tryFastDeterministicIntent(input: String): JarvisIntentDecision? {
-        val lower = input.trim().lowercase()
+        val trimmed = input.trim()
+        val lower = trimmed.lowercase().trimEnd('.', '!', '?')
+
         return when {
             lower in setOf("stop", "stop speaking", "jarvis stop", "be quiet", "रुको", "चुप") ->
                 JarvisIntentDecision("stop_speaking", "", "")
-            lower in setOf("next reel", "next short", "next video", "scroll down", "agla reel", "agla short") ->
+
+            lower in setOf("next reel", "next short", "next video", "scroll down", "agla reel", "agla short", "agla video") ->
                 JarvisIntentDecision("media_next", "", "")
-            lower in setOf("previous reel", "previous short", "prev reel", "scroll up", "pichla reel") ->
+
+            lower in setOf("previous reel", "previous short", "prev reel", "scroll up", "pichla reel", "pichla video") ->
                 JarvisIntentDecision("media_previous", "", "")
-            lower in setOf("pause", "pause video", "resume", "resume video", "play video") ->
+
+            lower in setOf("pause", "pause video", "resume", "resume video", "play video", "roko video") ->
                 JarvisIntentDecision("media_pause_resume", "", "")
+
             lower in setOf("like reel", "like short", "like this video", "like this reel") ->
                 JarvisIntentDecision("media_like", "", "")
-            lower == "open instagram reels" || lower == "instagram reels" ->
+
+            "instagram reel" in lower || lower == "open reels" || lower == "reels" ->
                 JarvisIntentDecision("open_instagram_reels", "", "")
-            lower == "open youtube shorts" || lower == "youtube shorts" ->
+
+            "youtube short" in lower || lower == "open shorts" || lower == "shorts" ->
                 JarvisIntentDecision("open_youtube_shorts", "", "")
-            lower == "switch to hindi" || lower == "speak in hindi" || lower == "hindi mein baat karo" ->
+
+            lower in setOf("open camera", "launch camera", "camera", "camera kholo", "open the camera") ->
+                JarvisIntentDecision("open_camera", "", "")
+
+            lower in setOf("open settings", "open setting", "settings", "settings kholo", "open android settings") ->
+                JarvisIntentDecision("open_settings", "", "")
+
+            lower in setOf("open dialer", "open phone", "dialer", "phone kholo") ->
+                JarvisIntentDecision("open_dialer", "", "")
+
+            lower.startsWith("call ") || lower.startsWith("dial ") -> {
+                val digits = trimmed.substringAfter(" ").filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
+                if (digits.length >= 3) JarvisIntentDecision("open_dialer", digits, "")
+                else null
+            }
+
+            lower in setOf("switch to hindi", "speak in hindi", "hindi mein baat karo", "hindi me baat karo") ->
                 JarvisIntentDecision("switch_language", "Hindi", "")
-            lower == "switch to english" || lower == "speak in english" ->
+
+            lower in setOf("switch to english", "speak in english", "english mein baat karo") ->
                 JarvisIntentDecision("switch_language", "English", "")
-            lower == "switch to hinglish" || lower == "speak in hinglish" ->
+
+            lower in setOf("switch to hinglish", "speak in hinglish", "hinglish mein baat karo") ->
                 JarvisIntentDecision("switch_language", "Hinglish", "")
+
+            lower == "play chess" || lower == "open chess" ->
+                JarvisIntentDecision("open_game", "chess", "")
+
+            lower == "play connect 4" || lower == "play connect four" || lower == "open connect 4" ->
+                JarvisIntentDecision("open_game", "connect4", "")
+
+            lower == "play tic tac toe" || lower == "play tictactoe" || lower == "open tic tac toe" ->
+                JarvisIntentDecision("open_game", "tictactoe", "")
+
+            lower == "play cyber grid" || lower == "open cyber grid" ->
+                JarvisIntentDecision("open_game", "cybergrid", "")
+
+            Regex("^(?:open|launch|start)\\s+(.+)$").matches(lower) -> {
+                val target = trimmed.replaceFirst(Regex("^(?i)(open|launch|start)\\s+"), "").trim()
+                val targetLower = target.lowercase()
+                when {
+                    "chat" in targetLower || "conversation" in targetLower || "file" in targetLower -> null
+                    else -> JarvisIntentDecision("open_app", target, "")
+                }
+            }
+
+            Regex("^(.+?)\\s+(?:kholo|open karo|chalao)$").matches(lower) -> {
+                val target = trimmed.replace(Regex("(?i)\\s+(kholo|open karo|chalao)$"), "").trim()
+                if (target.isNotBlank()) JarvisIntentDecision("open_app", target, "") else null
+            }
+
+            lower.startsWith("generate an image of ") || lower.startsWith("generate image of ") ||
+                lower.startsWith("create an image of ") || lower.startsWith("draw ") -> {
+                val prompt = trimmed.replaceFirst(
+                    Regex("^(?i)(generate an image of|generate image of|create an image of|draw)\\s+"),
+                    ""
+                ).trim()
+                if (prompt.isNotBlank()) JarvisIntentDecision("generate_image", prompt, "") else null
+            }
+
+            lower.startsWith("generate a video") || lower.startsWith("generate video") ||
+                lower.startsWith("create a video") -> {
+                JarvisIntentDecision("generate_video", trimmed, "")
+            }
+
+            "weather" in lower -> {
+                val cityMatch = Regex("(?i)weather\\s+(?:in|at|for|of)\\s+([a-zA-Z\\s]+)").find(trimmed)
+                val city = cityMatch?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                JarvisIntentDecision("live_weather", city, "")
+            }
+
+            lower.startsWith("remember that ") || lower.startsWith("remember ") -> {
+                val fact = trimmed.replaceFirst(Regex("^(?i)remember(?:\\s+that)?\\s+"), "").trim()
+                if (fact.isNotBlank()) JarvisIntentDecision("save_memory", "Note", fact) else null
+            }
+
             else -> null
         }
     }
