@@ -32,6 +32,7 @@ import com.example.device.CapturedPhotoEvent
 import com.example.device.DeviceActionController
 import com.example.device.DeviceActionResult
 import com.example.device.JarvisAccessibilityService
+import com.example.util.DocumentAttachmentHelper
 import com.example.util.ImageStorageHelper
 import com.example.voice.JarvisTtsManager
 import com.example.voice.JarvisVoiceService
@@ -59,10 +60,24 @@ import java.util.UUID
 
 private const val TAG = "JarvisViewModel"
 
+enum class AiToolMode(val label: String) {
+    STANDARD("Standard"),
+    DEEP_RESEARCH("Deep Research"),
+    CANVAS("Canvas")
+}
+
 data class PendingAttachment(
     val id: String = UUID.randomUUID().toString(),
-    val bitmap: Bitmap,
-    val label: String
+    val bitmap: Bitmap? = null,
+    val extractedText: String? = null,
+    val label: String,
+    val mimeType: String = "image/*"
+)
+
+data class LiveTurnMessage(
+    val id: String = UUID.randomUUID().toString(),
+    val isUser: Boolean,
+    val text: String
 )
 
 class JarvisViewModel(
@@ -113,6 +128,29 @@ class JarvisViewModel(
 
     private val _pendingAttachments = MutableStateFlow<List<PendingAttachment>>(emptyList())
     val pendingAttachments: StateFlow<List<PendingAttachment>> = _pendingAttachments.asStateFlow()
+
+    private val _activeToolMode = MutableStateFlow(AiToolMode.STANDARD)
+    val activeToolMode: StateFlow<AiToolMode> = _activeToolMode.asStateFlow()
+
+    // Interactive Canvas workspace state
+    private val _canvasContent = MutableStateFlow<String?>(null)
+    val canvasContent: StateFlow<String?> = _canvasContent.asStateFlow()
+
+    private val _isRefiningCanvas = MutableStateFlow(false)
+    val isRefiningCanvas: StateFlow<Boolean> = _isRefiningCanvas.asStateFlow()
+
+    // JARVIS Live continuous two-way voice conversation state
+    private val _isLiveSessionActive = MutableStateFlow(false)
+    val isLiveSessionActive: StateFlow<Boolean> = _isLiveSessionActive.asStateFlow()
+
+    private val _liveTurns = MutableStateFlow<List<LiveTurnMessage>>(emptyList())
+    val liveTurns: StateFlow<List<LiveTurnMessage>> = _liveTurns.asStateFlow()
+
+    private val _liveStreamingReply = MutableStateFlow("")
+    val liveStreamingReply: StateFlow<String> = _liveStreamingReply.asStateFlow()
+
+    private val _isLiveThinking = MutableStateFlow(false)
+    val isLiveThinking: StateFlow<Boolean> = _isLiveThinking.asStateFlow()
 
     // Maps messageId (or pending key) -> local file path for generated/uploaded images
     private val imagePrefs by lazy {
@@ -254,6 +292,8 @@ class JarvisViewModel(
             JarvisVoiceService.events.collect { event ->
                 when (event) {
                     is VoiceEvent.WakeWordTriggered -> {
+                        lastOverlayReply = null
+                        cancelActiveGeneration()
                         stopSpeaking()
                         _statusBanner.value = "Hey JARVIS activated — listening..."
                     }
@@ -263,6 +303,8 @@ class JarvisViewModel(
                         sendMessage(event.text, fromVoice = true)
                     }
                     is VoiceEvent.StopSpeechRequested -> {
+                        lastOverlayReply = null
+                        cancelActiveGeneration()
                         stopSpeaking()
                         _statusBanner.value = "Speech stopped."
                     }
@@ -455,28 +497,223 @@ class JarvisViewModel(
         }
     }
 
-    // --- ATTACHMENTS FOR VISION ---
+    // --- ATTACHMENTS FOR VISION & DOCUMENTS (PDF / CODE / TEXT) ---
 
     fun attachImagesFromUris(uris: List<Uri>) {
+        attachFilesFromUris(uris)
+    }
+
+    fun attachFilesFromUris(uris: List<Uri>) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
             val added = mutableListOf<PendingAttachment>()
-            for ((index, uri) in uris.take(4).withIndex()) {
-                val bmp = ImageStorageHelper.decodeScaledBitmap(context, uri)
-                if (bmp != null) {
-                    added.add(PendingAttachment(bitmap = bmp, label = "Image ${index + 1}"))
+            for (uri in uris.take(4)) {
+                val decoded = DocumentAttachmentHelper.decodeUri(context, uri)
+                if (decoded != null) {
+                    if (decoded.bitmaps.isNotEmpty()) {
+                        decoded.bitmaps.forEachIndexed { idx, bmp ->
+                            val pageTag = if (decoded.bitmaps.size > 1) "${decoded.displayName} (p.${idx + 1})" else decoded.displayName
+                            added.add(
+                                PendingAttachment(
+                                    bitmap = bmp,
+                                    label = pageTag,
+                                    mimeType = decoded.mimeType
+                                )
+                            )
+                        }
+                    } else if (!decoded.extractedText.isNullOrBlank()) {
+                        added.add(
+                            PendingAttachment(
+                                extractedText = decoded.extractedText,
+                                label = decoded.displayName,
+                                mimeType = decoded.mimeType
+                            )
+                        )
+                    }
                 }
             }
             if (added.isNotEmpty()) {
-                _pendingAttachments.value = (_pendingAttachments.value + added).take(4)
+                _pendingAttachments.value = (_pendingAttachments.value + added).take(6)
             } else {
-                _errorBanner.value = "Could not decode the selected image."
+                _errorBanner.value = "Could not read the selected file or image."
             }
         }
     }
 
     fun removePendingAttachment(id: String) {
         _pendingAttachments.value = _pendingAttachments.value.filterNot { it.id == id }
+    }
+
+    fun setActiveToolMode(mode: AiToolMode) {
+        _activeToolMode.value = mode
+    }
+
+    fun openCanvas(initialText: String) {
+        _canvasContent.value = initialText
+    }
+
+    fun closeCanvas() {
+        _canvasContent.value = null
+        _isRefiningCanvas.value = false
+    }
+
+    fun updateCanvasDraft(updated: String) {
+        _canvasContent.value = updated
+    }
+
+    fun refineCanvas(instruction: String) {
+        val currentDoc = _canvasContent.value ?: return
+        val cleanInst = instruction.trim()
+        if (cleanInst.isBlank()) return
+        _isRefiningCanvas.value = true
+        viewModelScope.launch {
+            try {
+                val profile = currentProfile()
+                var latest = currentDoc
+                aiEngine.streamCanvasRefinement(
+                    currentDocument = currentDoc,
+                    instruction = cleanInst,
+                    userName = profile.displayName,
+                    languageMode = LanguageMode.fromString(profile.preferredLanguage)
+                ).collect { ev ->
+                    when (ev) {
+                        is StreamChunkEvent.Delta -> _canvasContent.value = ev.accumulatedText
+                        is StreamChunkEvent.Completed -> latest = ev.fullText
+                    }
+                }
+                _canvasContent.value = latest
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _errorBanner.value = e.localizedMessage ?: "Canvas update failed."
+            } finally {
+                _isRefiningCanvas.value = false
+            }
+        }
+    }
+
+    // --- JARVIS LIVE TWO-WAY VOICE SESSION ---
+
+    fun startLiveSession() {
+        stopSpeaking()
+        cancelActiveGeneration()
+        _liveTurns.value = emptyList()
+        _liveStreamingReply.value = ""
+        _isLiveThinking.value = false
+        _isLiveSessionActive.value = true
+        JarvisVoiceService.pauseForAssistSheet(context)
+    }
+
+    fun endLiveSession() {
+        activeInferenceJob?.cancel()
+        stopSpeaking()
+        _isLiveSessionActive.value = false
+        _isLiveThinking.value = false
+        _liveStreamingReply.value = ""
+        JarvisVoiceService.resumeWakeWordAfterAssistSheet(context)
+    }
+
+    fun sendLiveTurn(spokenText: String, onReadyForNextListen: () -> Unit = {}) {
+        val clean = spokenText.trim()
+        if (clean.isBlank()) {
+            onReadyForNextListen()
+            return
+        }
+        stopSpeaking()
+        activeInferenceJob?.cancel()
+        _liveTurns.value = _liveTurns.value + LiveTurnMessage(isUser = true, text = clean)
+        _liveStreamingReply.value = ""
+        _isLiveThinking.value = true
+
+        activeInferenceJob = viewModelScope.launch {
+            val profile = currentProfile()
+            val historySnapshot = _liveTurns.value.dropLast(1).map {
+                ChatMessage(
+                    role = if (it.isUser) "user" else "model",
+                    content = it.text
+                )
+            }
+            var finalReply = ""
+            try {
+                val decision = aiEngine.classifyIntent(clean)
+                if (decision.intent == "stop_speaking") {
+                    _isLiveThinking.value = false
+                    stopSpeaking()
+                    onReadyForNextListen()
+                    return@launch
+                }
+                if (decision.intent == "media_next" || decision.intent == "media_previous" ||
+                    decision.intent == "take_photo" || decision.intent == "open_app" ||
+                    decision.intent == "system_datetime"
+                ) {
+                    val reply = when (decision.intent) {
+                        "system_datetime" -> aiEngine.formatCurrentSystemClockContext()
+                        "media_next" -> {
+                            deviceController.performMediaGesture("next")
+                            "Scrolled to the next one."
+                        }
+                        "media_previous" -> {
+                            deviceController.performMediaGesture("previous")
+                            "Scrolled to the previous one."
+                        }
+                        "take_photo" -> {
+                            deviceController.takePhotoWithCamera(decision.target == "front")
+                            "Clicking your photo now."
+                        }
+                        else -> {
+                            deviceController.openAppByName(decision.target.ifBlank { clean })
+                            "Opening ${decision.target}."
+                        }
+                    }
+                    finalReply = reply
+                } else {
+                    aiEngine.streamLiveConversationTurn(
+                        userPrompt = clean,
+                        history = historySnapshot,
+                        memories = currentMemories(),
+                        userName = profile.displayName,
+                        languageMode = LanguageMode.fromString(profile.preferredLanguage)
+                    ).collect { ev ->
+                        when (ev) {
+                            is StreamChunkEvent.Delta -> {
+                                _isLiveThinking.value = false
+                                _liveStreamingReply.value = ev.accumulatedText
+                            }
+                            is StreamChunkEvent.Completed -> finalReply = ev.fullText
+                        }
+                    }
+                }
+                _isLiveThinking.value = false
+                _liveStreamingReply.value = ""
+                if (finalReply.isNotBlank()) {
+                    _liveTurns.value = _liveTurns.value + LiveTurnMessage(isUser = false, text = finalReply)
+                    ttsManager.speak(finalReply)
+                } else {
+                    onReadyForNextListen()
+                }
+            } catch (e: CancellationException) {
+                _isLiveThinking.value = false
+                _liveStreamingReply.value = ""
+                throw e
+            } catch (e: Exception) {
+                _isLiveThinking.value = false
+                _liveStreamingReply.value = ""
+                val msg = e.localizedMessage ?: "Live link interrupted."
+                _liveTurns.value = _liveTurns.value + LiveTurnMessage(isUser = false, text = msg)
+                onReadyForNextListen()
+            }
+        }
+    }
+
+    fun speakMessageText(text: String) {
+        stopSpeaking()
+        ttsManager.speak(text)
+    }
+
+    fun regenerateLastAssistantMessage(userPromptText: String) {
+        if (userPromptText.isNotBlank()) {
+            sendMessage(userPromptText, fromVoice = false)
+        }
     }
 
     // --- MAIN MESSAGE & UNIVERSAL COMMAND PIPELINE ---
@@ -496,6 +733,9 @@ class JarvisViewModel(
             val userDisplayPrompt = if (text.isNotBlank()) text else "Analyze the attached image(s)."
 
             // Save user message
+            val attachmentSuffix = if (attachments.any { it.extractedText != null }) {
+                " [Attached: ${attachments.joinToString(", ") { it.label }}]"
+            } else ""
             val userMsgRes = repository.appendMessage(
                 userId = currentUserId,
                 conversationId = convId,
@@ -503,31 +743,74 @@ class JarvisViewModel(
                     userId = currentUserId,
                     conversationId = convId,
                     role = "user",
-                    content = userDisplayPrompt,
-                    messageType = if (attachments.isNotEmpty()) "vision" else "text"
+                    content = userDisplayPrompt + attachmentSuffix,
+                    messageType = if (attachments.any { it.bitmap != null }) "vision" else "text"
                 ),
                 updatedTitle = if (currentMessages().isEmpty()) userDisplayPrompt.take(44) else null,
                 languageMode = profile.preferredLanguage
             )
             val userMsgId = userMsgRes.getOrNull()
-            if (userMsgId != null && attachments.isNotEmpty()) {
+            val firstBitmap = attachments.firstNotNullOfOrNull { it.bitmap }
+            if (userMsgId != null && firstBitmap != null) {
                 val savedPath = ImageStorageHelper.saveBitmapToPrivateCache(
                     context,
                     userMsgId,
-                    attachments.first().bitmap
+                    firstBitmap
                 )
                 if (savedPath != null) recordLocalImagePath(userMsgId, savedPath)
             }
             _pendingAttachments.value = emptyList()
 
+            val selectedTool = _activeToolMode.value
             try {
-                // If images are attached, go straight to Multimodal Vision Analysis
-                if (attachments.isNotEmpty()) {
+                // Handle Vision (images/PDF pages) & Document Text attachments
+                val imageBitmaps = attachments.mapNotNull { it.bitmap }
+                val docTexts = attachments.mapNotNull { att ->
+                    att.extractedText?.let { "=== FILE: ${att.label} (${att.mimeType}) ===\n$it" }
+                }
+                if (imageBitmaps.isNotEmpty()) {
+                    val docContextPrompt = if (docTexts.isNotEmpty()) {
+                        "$userDisplayPrompt\n\n${docTexts.joinToString("\n\n")}"
+                    } else userDisplayPrompt
                     runVisionTurn(
                         convId = convId,
-                        prompt = userDisplayPrompt,
-                        bitmaps = attachments.map { it.bitmap },
+                        prompt = docContextPrompt,
+                        bitmaps = imageBitmaps,
                         profile = profile
+                    )
+                    return@launch
+                } else if (docTexts.isNotEmpty()) {
+                    _isThinking.value = true
+                    runStreamingChatTurn(
+                        convId = convId,
+                        prompt = userDisplayPrompt,
+                        profile = profile,
+                        liveContext = docTexts.joinToString("\n\n"),
+                        sources = emptyList(),
+                        messageType = "text",
+                        actionTag = "DOCUMENT_ANALYSIS"
+                    )
+                    return@launch
+                }
+
+                // Handle Active Tool Mode pills (Deep Research / Canvas)
+                if (selectedTool == AiToolMode.DEEP_RESEARCH && text.isNotBlank()) {
+                    _activeToolMode.value = AiToolMode.STANDARD
+                    _isThinking.value = true
+                    runDeepResearchTurn(convId, text, text, profile, fromVoice)
+                    return@launch
+                } else if (selectedTool == AiToolMode.CANVAS && text.isNotBlank()) {
+                    _activeToolMode.value = AiToolMode.STANDARD
+                    _isThinking.value = true
+                    runStreamingChatTurn(
+                        convId = convId,
+                        prompt = text,
+                        profile = profile,
+                        liveContext = "CANVAS MODE REQUESTED: Produce a polished, cleanly structured document or code draft ready for interactive editing in JARVIS Canvas.",
+                        sources = emptyList(),
+                        messageType = "canvas",
+                        actionTag = "CANVAS_DRAFT",
+                        openInCanvasOnComplete = true
                     )
                     return@launch
                 }
@@ -770,6 +1053,16 @@ class JarvisViewModel(
                         }
                     }
 
+                    "deep_research" -> {
+                        val topic = decision.target.ifBlank { text }
+                        runDeepResearchTurn(convId, topic, text, profile, fromVoice)
+                    }
+
+                    "start_live" -> {
+                        _isThinking.value = false
+                        startLiveSession()
+                    }
+
                     else -> {
                         runStreamingChatTurn(convId, text, profile, null, emptyList(), "text", null)
                     }
@@ -812,6 +1105,37 @@ class JarvisViewModel(
         }
     }
 
+    private suspend fun runDeepResearchTurn(
+        convId: String,
+        topic: String,
+        originalPrompt: String,
+        profile: UserProfile,
+        fromVoice: Boolean
+    ) {
+        if (fromVoice && !JarvisVoiceService.isAppInForeground) {
+            JarvisVoiceService.updateOverlay(
+                context = context,
+                status = "DEEP RESEARCH",
+                query = originalPrompt,
+                reply = "Researching multiple live sources...",
+                accentHex = "#00E5FF"
+            )
+        }
+        val researchRes = webTools.deepResearch(topic)
+        val liveCtx = researchRes.getOrNull()?.summaryContext
+            ?: "Deep Research web lookup could not fetch live sources; synthesize a comprehensive analytical report from general knowledge and explicitly clarify which sections are general knowledge."
+        val sources = researchRes.getOrNull()?.sourceLinks.orEmpty()
+        runStreamingChatTurn(
+            convId = convId,
+            prompt = "$originalPrompt\n\n[Format as a clear Gemini Deep Research brief with Executive Summary, Key Findings, Detailed Breakdown, and Takeaways]",
+            profile = profile.copy(aiModelMode = AiModelMode.DEEP.id),
+            liveContext = liveCtx,
+            sources = sources,
+            messageType = "search",
+            actionTag = "DEEP_RESEARCH"
+        )
+    }
+
     private suspend fun runStreamingChatTurn(
         convId: String,
         prompt: String,
@@ -819,7 +1143,8 @@ class JarvisViewModel(
         liveContext: String?,
         sources: List<String>,
         messageType: String,
-        actionTag: String?
+        actionTag: String?,
+        openInCanvasOnComplete: Boolean = false
     ) {
         val history = currentMessages()
         val memories = currentMemories()
@@ -857,7 +1182,10 @@ class JarvisViewModel(
         _isThinking.value = false
         _streamingReply.value = null
         if (finalReply.isNotBlank()) {
-            appendAssistantReply(convId, finalReply, messageType, actionTag, sources, speak = profile.voiceEnabled)
+            appendAssistantReply(convId, finalReply, messageType, actionTag, sources, speak = profile.voiceEnabled && !openInCanvasOnComplete)
+            if (openInCanvasOnComplete) {
+                _canvasContent.value = finalReply
+            }
         }
     }
 
@@ -970,6 +1298,8 @@ class JarvisViewModel(
     }
 
     fun startSingleVoiceListen() {
+        lastOverlayReply = null
+        cancelActiveGeneration()
         stopSpeaking()
         val lang = LanguageMode.fromString(currentProfile().preferredLanguage)
         JarvisVoiceService.startActiveCommand(context, lang.localeTag)

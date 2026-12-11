@@ -70,9 +70,11 @@ import com.example.data.repository.JarvisFirestoreRepository
 import com.example.security.configureAppCheck
 import com.example.ui.JarvisViewModel
 import com.example.ui.components.JarvisAtmosphericBackground
+import com.example.ui.components.JarvisCanvasSheet
 import com.example.ui.screens.AssistantScreen
 import com.example.ui.screens.ConversationDrawerContent
 import com.example.ui.screens.GamesArenaScreen
+import com.example.ui.screens.JarvisLiveScreen
 import com.example.ui.screens.MemoryScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.CyanGlow
@@ -268,6 +270,9 @@ private fun JarvisMainShell(viewModel: JarvisViewModel) {
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
     val conversationsState by viewModel.conversationsState.collectAsStateWithLifecycle()
     val activeConversationId by viewModel.activeConversationId.collectAsStateWithLifecycle()
+    val isLiveSessionActive by viewModel.isLiveSessionActive.collectAsStateWithLifecycle()
+    val canvasContent by viewModel.canvasContent.collectAsStateWithLifecycle()
+    val isRefiningCanvas by viewModel.isRefiningCanvas.collectAsStateWithLifecycle()
 
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -282,8 +287,13 @@ private fun JarvisMainShell(viewModel: JarvisViewModel) {
         drawerState = drawerState,
         drawerContent = {
             ConversationDrawerContent(
+                selectedTab = selectedTab,
                 conversationsState = conversationsState,
                 activeConversationId = activeConversationId,
+                onSelectTab = { tab ->
+                    viewModel.selectTab(tab)
+                    scope.launch { drawerState.close() }
+                },
                 onSelectConversation = { id ->
                     viewModel.selectConversation(id)
                     scope.launch { drawerState.close() }
@@ -304,7 +314,8 @@ private fun JarvisMainShell(viewModel: JarvisViewModel) {
                     containerColor = Color.Transparent,
                     contentWindowInsets = WindowInsets.safeDrawing,
                     bottomBar = {
-                        if (!useNavigationRail) {
+                        // Latest Gemini clean look: full-height chat on Assistant; show compact bar inside extra modules
+                        if (!useNavigationRail && selectedTab != JarvisTab.ASSISTANT) {
                             NavigationBar(
                                 containerColor = Color(0xEE060A17),
                                 contentColor = TextPrimary,
@@ -395,6 +406,24 @@ private fun JarvisMainShell(viewModel: JarvisViewModel) {
                 }
             }
         }
+    }
+
+    if (isLiveSessionActive) {
+        JarvisLiveScreen(
+            viewModel = viewModel,
+            onClose = { viewModel.endLiveSession() }
+        )
+    }
+
+    val activeCanvas = canvasContent
+    if (activeCanvas != null) {
+        JarvisCanvasSheet(
+            content = activeCanvas,
+            isRefining = isRefiningCanvas,
+            onContentChange = { viewModel.updateCanvasDraft(it) },
+            onRefine = { instruction -> viewModel.refineCanvas(instruction) },
+            onDismiss = { viewModel.closeCanvas() }
+        )
     }
 }
 

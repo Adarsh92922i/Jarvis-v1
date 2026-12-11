@@ -2,6 +2,7 @@ package com.example.voice
 
 import android.content.Context
 import android.os.Bundle
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
@@ -64,6 +65,7 @@ class JarvisTtsManager(context: Context) {
 
                     override fun onDone(utteranceId: String?) {
                         JarvisVoiceService.isAssistantSpeaking = false
+                        JarvisVoiceService.currentSpokenReplyNormalized = ""
                         stopEnergyModulation()
                         _isSpeaking.value = false
                         onSpeechFinished?.invoke()
@@ -72,12 +74,14 @@ class JarvisTtsManager(context: Context) {
                     @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) {
                         JarvisVoiceService.isAssistantSpeaking = false
+                        JarvisVoiceService.currentSpokenReplyNormalized = ""
                         stopEnergyModulation()
                         _isSpeaking.value = false
                     }
 
                     override fun onError(utteranceId: String?, errorCode: Int) {
                         JarvisVoiceService.isAssistantSpeaking = false
+                        JarvisVoiceService.currentSpokenReplyNormalized = ""
                         stopEnergyModulation()
                         _isSpeaking.value = false
                     }
@@ -111,11 +115,24 @@ class JarvisTtsManager(context: Context) {
         val params = Bundle().apply {
             putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, utteranceId)
         }
-        tts?.speak(cleaned, queueMode, params, utteranceId)
+        JarvisVoiceService.currentSpokenReplyNormalized = cleaned.lowercase()
+        JarvisVoiceService.lastSpeechStartedElapsed = SystemClock.elapsedRealtime()
+        JarvisVoiceService.isAssistantSpeaking = true
+        _isSpeaking.value = true
+        startEnergyModulation()
+
+        val result = tts?.speak(cleaned, queueMode, params, utteranceId)
+        if (result != TextToSpeech.SUCCESS) {
+            JarvisVoiceService.isAssistantSpeaking = false
+            JarvisVoiceService.currentSpokenReplyNormalized = ""
+            stopEnergyModulation()
+            _isSpeaking.value = false
+        }
     }
 
     fun stop() {
         JarvisVoiceService.isAssistantSpeaking = false
+        JarvisVoiceService.currentSpokenReplyNormalized = ""
         stopEnergyModulation()
         _isSpeaking.value = false
         tts?.stop()

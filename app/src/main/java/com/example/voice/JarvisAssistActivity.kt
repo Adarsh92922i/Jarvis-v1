@@ -1,12 +1,19 @@
 package com.example.voice
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -95,8 +102,12 @@ import com.example.ui.theme.SurfaceNavy
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.VioletAura
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.vosk.Recognizer
 
 /**
  * Gemini-style translucent Assistant Sheet for Android.
@@ -111,7 +122,9 @@ class JarvisAssistActivity : ComponentActivity() {
     private val aiEngine by lazy { JarvisAiEngine() }
     private val webTools by lazy { WebToolsService() }
     private lateinit var ttsManager: JarvisTtsManager
+    private val voskManager by lazy { VoskWakeWordManager(applicationContext) }
     private var queryJob: Job? = null
+    private var bargeInJob: Job? = null
 
     private var transcriptState = mutableStateOf("")
     private var replyState = mutableStateOf("")
@@ -162,6 +175,7 @@ class JarvisAssistActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        bargeInJob?.cancel()
         queryJob?.cancel()
         runCatching { speechRecognizer?.destroy() }
         speechRecognizer = null
@@ -195,6 +209,7 @@ class JarvisAssistActivity : ComponentActivity() {
     }
 
     private fun beginAssistListening() {
+        bargeInJob?.cancel()
         ttsManager.stop()
         queryJob?.cancel()
 
@@ -391,10 +406,107 @@ class JarvisAssistActivity : ComponentActivity() {
                     statusState.value = "Done"
                     replyState.value = finalAnswer
                     ttsManager.speak(finalAnswer)
+                    startAssistBargeInMonitor(finalAnswer)
                 }
             }.onFailure { err ->
                 statusState.value = "Error"
                 replyState.value = err.localizedMessage ?: "Unable to connect right now."
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startAssistBargeInMonitor(spokenText: String) {
+        bargeInJob?.cancel()
+        val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        val model = VoskWakeWordManager.getCachedModelOrNull()
+        if (!hasMic || model == null) return
+
+        bargeInJob = lifecycleScope.launch(Dispatchers.Default) {
+            delay(220L)
+            val sampleRate = 16000
+            val minBuf = AudioRecord.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            )
+            if (minBuf <= 0) return@launch
+
+            var recorder: AudioRecord? = null
+            var recognizer: Recognizer? = null
+            var ns: NoiseSuppressor? = null
+            var aec: AcousticEchoCanceler? = null
+            try {
+                recognizer = voskManager.createWakeRecognizer(model)
+                recorder = AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    maxOf(minBuf * 2, 8192)
+                )
+                if (recorder.state != AudioRecord.STATE_INITIALIZED) return@launch
+                if (NoiseSuppressor.isAvailable()) {
+                    ns = runCatching { NoiseSuppressor.create(recorder.audioSessionId)?.apply { enabled = true } }.getOrNull()
+                }
+                if (AcousticEchoCanceler.isAvailable()) {
+                    aec = runCatching { AcousticEchoCanceler.create(recorder.audioSessionId)?.apply { enabled = true } }.getOrNull()
+                }
+                recorder.startRecording()
+                val buf = ShortArray(2048)
+                val boost = ShortArray(2048)
+                val dspState = VoskWakeWordManager.AudioPreprocessState()
+                val ttsLower = spokenText.lowercase()
+                var lastReset = SystemClock.elapsedRealtime()
+
+                while (isActive && ttsManager.isSpeaking.value && !isListeningState.value) {
+                    val read = recorder.read(buf, 0, buf.size)
+                    if (read <= 0) {
+                        delay(40L)
+                        continue
+                    }
+                    val rms = VoskWakeWordManager.preprocessPcmForWake(
+                        source = buf,
+                        dest = boost,
+                        length = read,
+                        suppressSpeakerBass = true,
+                        state = dspState
+                    )
+                    val isFinal = recognizer.acceptWaveForm(boost, read)
+                    val json = if (isFinal) recognizer.result else recognizer.partialResult
+                    val match = voskManager.evaluateBargeIn(
+                        jsonText = json,
+                        spokenReplyLower = ttsLower,
+                        isFinal = isFinal,
+                        hasAecOrHeadset = aec?.enabled == true,
+                        speechEnergyRms = rms
+                    )
+                    if (match != null) {
+                        mainHandler.post {
+                            if (match.action == VoskWakeWordManager.BargeInAction.STOP_SPEECH_ONLY) {
+                                ttsManager.stop()
+                            } else {
+                                beginAssistListening()
+                            }
+                        }
+                        break
+                    }
+                    val now = SystemClock.elapsedRealtime()
+                    if (isFinal || now - lastReset >= 3_200L) {
+                        lastReset = now
+                        if (!isFinal) runCatching { recognizer.reset() }
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                runCatching { ns?.release() }
+                runCatching { aec?.release() }
+                runCatching {
+                    recorder?.stop()
+                    recorder?.release()
+                }
+                runCatching { recognizer?.close() }
             }
         }
     }
@@ -506,6 +618,7 @@ private fun GeminiAssistSheet(
                                 .fillMaxWidth()
                                 .heightIn(max = 200.dp)
                                 .verticalScroll(rememberScrollState())
+                                .clickable(enabled = isSpeaking) { onStartMic() }
                         )
                     }
 

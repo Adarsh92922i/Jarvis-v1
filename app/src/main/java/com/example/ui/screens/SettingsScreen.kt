@@ -152,8 +152,8 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("\"Hey JARVIS\" Foreground Listener", style = MaterialTheme.typography.bodyLarge, color = TextPrimary)
-                        Text("Runs battery-conscious foreground service with active mic badge", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                        Text("\"Hey JARVIS\" Background Listener", style = MaterialTheme.typography.bodyLarge, color = TextPrimary)
+                        Text("Uses minimized silent notification on Android (required for background mic); tap Hide below to suppress it from the shade", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
                     }
                     Switch(
                         checked = profile.wakeWordEnabled,
@@ -176,6 +176,15 @@ fun SettingsScreen(
                         },
                         modifier = Modifier.testTag("settings_wake_word_switch")
                     )
+                }
+
+                OutlinedButton(
+                    onClick = { JarvisVoiceService.openVoiceNotificationSettings(context) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_hide_standby_notification_button")
+                ) {
+                    Text("Hide / Minimize Standby Notification", color = CyanGlow)
                 }
 
                 Row(

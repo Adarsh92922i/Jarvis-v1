@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.widget.Toast
@@ -29,6 +30,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -36,21 +38,32 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddComment
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
@@ -106,18 +119,23 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.model.AiModelMode
 import com.example.data.model.ChatMessage
 import com.example.data.model.Conversation
 import com.example.data.model.ImageArtStyle
+import com.example.data.model.JarvisTab
 import com.example.data.model.LanguageMode
 import com.example.data.model.OrbState
 import com.example.data.model.UiState
 import com.example.data.model.UserProfile
+import com.example.ui.AiToolMode
 import com.example.ui.JarvisViewModel
+import com.example.ui.components.FormattedMarkdownText
 import com.example.ui.components.GlassCard
 import com.example.ui.components.JarvisOrb
 import com.example.ui.components.TelemetryBadge
 import com.example.ui.components.VoiceWaveformStrip
+import com.example.ui.components.copyPlainTextToClipboard
 import com.example.ui.theme.AlertCrimson
 import com.example.ui.theme.BorderCyan
 import com.example.ui.theme.BorderSubtle
@@ -127,7 +145,6 @@ import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.GlassSurface
 import com.example.ui.theme.GlassSurfaceElevated
 import com.example.ui.theme.ObsidianBlack
-import com.example.ui.theme.SuccessEmerald
 import com.example.ui.theme.SurfaceNavy
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
@@ -169,6 +186,7 @@ fun AssistantScreen(
     val overlayPermissionNeeded by viewModel.overlayPermissionNeeded.collectAsStateWithLifecycle()
     val cameraPermissionNeeded by viewModel.cameraPermissionNeeded.collectAsStateWithLifecycle()
     val attachments by viewModel.pendingAttachments.collectAsStateWithLifecycle()
+    val activeToolMode by viewModel.activeToolMode.collectAsStateWithLifecycle()
     val localImagePaths by viewModel.localImagePaths.collectAsStateWithLifecycle()
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -184,6 +202,7 @@ fun AssistantScreen(
 
     var inputText by remember { mutableStateOf("") }
     var showMediaMenu by remember { mutableStateOf(false) }
+    var showModelMenu by remember { mutableStateOf(false) }
     var showImageStudio by remember { mutableStateOf(false) }
     var showVideoStudio by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
@@ -203,14 +222,14 @@ fun AssistantScreen(
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 4)
     ) { uris ->
-        if (uris.isNotEmpty()) viewModel.attachImagesFromUris(uris)
+        if (uris.isNotEmpty()) viewModel.attachFilesFromUris(uris)
     }
 
-    // File Manager Picker (OpenDocument)
+    // File & PDF Picker (OpenDocument: Images, PDFs, Text, Code, JSON, CSV)
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
-        if (uris.isNotEmpty()) viewModel.attachImagesFromUris(uris)
+        if (uris.isNotEmpty()) viewModel.attachFilesFromUris(uris)
     }
 
     // Camera Capture (TakePicture via FileProvider)
@@ -300,7 +319,8 @@ fun AssistantScreen(
             .fillMaxSize()
             .padding(horizontal = 14.dp)
     ) {
-        // 1. MINIMAL GEMINI-STYLE TOP HEADER
+        // 1. LATEST GEMINI-STYLE TOP BAR (With JARVIS Theme, Model Switcher Pill & Drawer)
+        val currentModelMode = AiModelMode.fromId(profile.aiModelMode)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -310,48 +330,110 @@ fun AssistantScreen(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 IconButton(
                     onClick = onOpenHistoryDrawer,
                     modifier = Modifier.testTag("history_drawer_button")
                 ) {
-                    Icon(Icons.Filled.History, contentDescription = "Chat history", tint = TextPrimary)
+                    Icon(Icons.Filled.Menu, contentDescription = "Open JARVIS Menu & Chats", tint = TextPrimary)
                 }
-                Column {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+
+                Box {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = Color(0xAA0C1428),
+                        border = BorderStroke(0.8.dp, BorderCyan.copy(alpha = 0.45f)),
+                        modifier = Modifier.clickable { showModelMenu = true }
                     ) {
-                        Icon(
-                            Icons.Filled.AutoAwesome,
-                            contentDescription = null,
-                            tint = CyanGlow,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = "JARVIS",
-                            style = MaterialTheme.typography.titleLarge.copy(
-                                fontWeight = FontWeight.SemiBold,
-                                brush = Brush.horizontalGradient(
-                                    listOf(CyanGlow, ElectricBlue, VioletAura)
-                                )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                Icons.Filled.AutoAwesome,
+                                contentDescription = null,
+                                tint = CyanGlow,
+                                modifier = Modifier.size(15.dp)
                             )
+                            Column {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = "JARVIS",
+                                        style = MaterialTheme.typography.titleMedium.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            brush = Brush.horizontalGradient(
+                                                listOf(CyanGlow, ElectricBlue, VioletAura)
+                                            )
+                                        )
+                                    )
+                                    Icon(
+                                        Icons.Filled.ArrowDropDown,
+                                        contentDescription = "Select JARVIS mode",
+                                        tint = CyanGlow,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Text(
+                                    text = "${currentModelMode.label} • ${profile.preferredLanguage}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary
+                                )
+                            }
+                        }
+                    }
+
+                    DropdownMenu(
+                        expanded = showModelMenu,
+                        onDismissRequest = { showModelMenu = false },
+                        containerColor = SurfaceNavy
+                    ) {
+                        AiModelMode.entries.forEach { mode ->
+                            val selected = currentModelMode == mode
+                            DropdownMenuItem(
+                                text = {
+                                    Column {
+                                        Text(
+                                            text = mode.label,
+                                            color = if (selected) CyanGlow else TextPrimary,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                        Text(
+                                            text = mode.description,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = TextSecondary
+                                        )
+                                    }
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Filled.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = if (selected) CyanGlow else TextSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                onClick = {
+                                    showModelMenu = false
+                                    viewModel.updateProfileSettings(aiModelMode = mode.id)
+                                }
+                            )
+                        }
+                        HorizontalDivider(color = BorderSubtle)
+                        DropdownMenuItem(
+                            text = { Text("Switch Language (${profile.preferredLanguage})", color = CyanGlow) },
+                            onClick = {
+                                showModelMenu = false
+                                val entries = LanguageMode.entries
+                                val idx = entries.indexOfFirst {
+                                    it.displayName.equals(profile.preferredLanguage, ignoreCase = true)
+                                }.coerceAtLeast(0)
+                                val next = entries[(idx + 1) % entries.size]
+                                viewModel.updateProfileSettings(preferredLanguage = next.displayName)
+                            }
                         )
                     }
-                    Text(
-                        text = "${profile.preferredLanguage} • Tap to switch",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TextSecondary,
-                        modifier = Modifier.clickable {
-                            val entries = LanguageMode.entries
-                            val idx = entries.indexOfFirst {
-                                it.displayName.equals(profile.preferredLanguage, ignoreCase = true)
-                            }.coerceAtLeast(0)
-                            val next = entries[(idx + 1) % entries.size]
-                            viewModel.updateProfileSettings(preferredLanguage = next.displayName)
-                        }
-                    )
                 }
             }
 
@@ -685,19 +767,35 @@ fun AssistantScreen(
                         if (isSpeaking) viewModel.stopSpeaking()
                         else triggerVoiceCommand()
                     },
+                    onStartLive = {
+                        val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                            PackageManager.PERMISSION_GRANTED
+                        if (hasMic) viewModel.startLiveSession() else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    },
+                    onOpenImageStudio = { showImageStudio = true },
+                    onEnableDeepResearch = { viewModel.setActiveToolMode(AiToolMode.DEEP_RESEARCH) },
+                    onEnableCanvas = { viewModel.setActiveToolMode(AiToolMode.CANVAS) },
+                    onOpenGames = { viewModel.selectTab(JarvisTab.ARENA) },
                     onQuickPrompt = { prompt -> viewModel.sendMessage(prompt) }
                 )
             } else {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(vertical = 4.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(vertical = 6.dp)
                 ) {
-                    items(messages, key = { it.id.ifBlank { it.createdAt?.nanoseconds?.toString() ?: it.hashCode().toString() } }) { msg ->
+                    itemsIndexed(
+                        items = messages,
+                        key = { _, msg -> msg.id.ifBlank { msg.createdAt?.nanoseconds?.toString() ?: msg.hashCode().toString() } }
+                    ) { index, msg ->
+                        val prevUserPrompt = if (msg.role != "user") {
+                            messages.take(index).lastOrNull { it.role == "user" }?.content.orEmpty()
+                        } else ""
                         ChatMessageBubble(
                             message = msg,
                             imagePath = localImagePaths[msg.id],
+                            isCurrentlySpeaking = isSpeaking && index == messages.lastIndex,
                             onSaveImage = { bmp ->
                                 scope.launch {
                                     ImageStorageHelper.saveImageToGallery(context, bmp, msg.content)
@@ -711,6 +809,16 @@ fun AssistantScreen(
                             },
                             onShareImage = { bmp ->
                                 ImageStorageHelper.shareBitmap(context, bmp, msg.content)
+                            },
+                            onSpeakToggle = {
+                                if (isSpeaking) viewModel.stopSpeaking()
+                                else viewModel.speakMessageText(msg.content)
+                            },
+                            onOpenInCanvas = { viewModel.openCanvas(msg.content) },
+                            onRegenerate = {
+                                if (prevUserPrompt.isNotBlank()) {
+                                    viewModel.regenerateLastAssistantMessage(prevUserPrompt)
+                                }
                             }
                         )
                     }
@@ -725,8 +833,12 @@ fun AssistantScreen(
                                     actionTag = "STREAMING"
                                 ),
                                 imagePath = null,
+                                isCurrentlySpeaking = false,
                                 onSaveImage = {},
-                                onShareImage = {}
+                                onShareImage = {},
+                                onSpeakToggle = {},
+                                onOpenInCanvas = {},
+                                onRegenerate = {}
                             )
                         }
                     }
@@ -734,41 +846,102 @@ fun AssistantScreen(
             }
         }
 
-        // 4. ATTACHMENTS PREVIEW + STUDIO SHORTCUTS + INPUT BAR
-        AnimatedVisibility(visible = attachments.isNotEmpty()) {
+        // 4. ATTACHMENTS PREVIEW + ACTIVE GEMINI TOOL PILL + COMPOSER BAR
+        AnimatedVisibility(visible = attachments.isNotEmpty() || activeToolMode != AiToolMode.STANDARD) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
                     .padding(bottom = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                attachments.forEach { att ->
-                    Box(modifier = Modifier.size(64.dp)) {
-                        Image(
-                            bitmap = att.bitmap.asImageBitmap(),
-                            contentDescription = att.label,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clip(RoundedCornerShape(12.dp))
-                        )
-                        Surface(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .size(22.dp)
-                                .clickable { viewModel.removePendingAttachment(att.id) },
-                            shape = CircleShape,
-                            color = ObsidianBlack.copy(alpha = 0.8f)
+                if (activeToolMode != AiToolMode.STANDARD) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = CyanGlow.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, CyanGlow)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Icon(Icons.Filled.Close, contentDescription = "Remove attachment", tint = TextPrimary, modifier = Modifier.padding(3.dp))
+                            Icon(
+                                imageVector = if (activeToolMode == AiToolMode.DEEP_RESEARCH) Icons.Filled.Public else Icons.Filled.EditNote,
+                                contentDescription = null,
+                                tint = CyanGlow,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = activeToolMode.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CyanGlow,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Icon(
+                                Icons.Filled.Close,
+                                contentDescription = "Clear tool mode",
+                                tint = CyanGlow,
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clickable { viewModel.setActiveToolMode(AiToolMode.STANDARD) }
+                            )
+                        }
+                    }
+                }
+
+                attachments.forEach { att ->
+                    if (att.bitmap != null) {
+                        Box(modifier = Modifier.size(64.dp)) {
+                            Image(
+                                bitmap = att.bitmap.asImageBitmap(),
+                                contentDescription = att.label,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(RoundedCornerShape(12.dp))
+                            )
+                            Surface(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(22.dp)
+                                    .clickable { viewModel.removePendingAttachment(att.id) },
+                                shape = CircleShape,
+                                color = ObsidianBlack.copy(alpha = 0.8f)
+                            ) {
+                                Icon(Icons.Filled.Close, contentDescription = "Remove attachment", tint = TextPrimary, modifier = Modifier.padding(3.dp))
+                            }
+                        }
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = SurfaceNavy,
+                            border = BorderStroke(1.dp, BorderCyan.copy(alpha = 0.55f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Filled.Description, contentDescription = null, tint = CyanGlow, modifier = Modifier.size(16.dp))
+                                Text(att.label, style = MaterialTheme.typography.labelSmall, color = TextPrimary, maxLines = 1)
+                                Icon(
+                                    Icons.Filled.Close,
+                                    contentDescription = "Remove file",
+                                    tint = TextSecondary,
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .clickable { viewModel.removePendingAttachment(att.id) }
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Clean Gemini-Style Glowing Floating Pill Composer (Unified + menu keeps bottom clutter-free)
+        // Clean Gemini-Style Glowing Floating Pill Composer (Plus Tools, Text, Mic, & Live Mode)
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -836,16 +1009,32 @@ fun AssistantScreen(
                             }
                         )
                         DropdownMenuItem(
-                            text = { Text("File Manager", color = TextPrimary) },
+                            text = { Text("Files, PDFs & Code", color = TextPrimary) },
                             leadingIcon = { Icon(Icons.Filled.FolderOpen, contentDescription = null, tint = CyanGlow) },
                             onClick = {
                                 showMediaMenu = false
-                                filePickerLauncher.launch(arrayOf("image/*"))
+                                filePickerLauncher.launch(arrayOf("image/*", "application/pdf", "text/*", "application/json"))
                             }
                         )
                         HorizontalDivider(color = BorderSubtle)
                         DropdownMenuItem(
-                            text = { Text("AI Image Studio", color = CyanGlow) },
+                            text = { Text("Deep Research", color = CyanGlow) },
+                            leadingIcon = { Icon(Icons.Filled.Public, contentDescription = null, tint = CyanGlow) },
+                            onClick = {
+                                showMediaMenu = false
+                                viewModel.setActiveToolMode(AiToolMode.DEEP_RESEARCH)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Canvas (Write / Code)", color = CyanGlow) },
+                            leadingIcon = { Icon(Icons.Filled.EditNote, contentDescription = null, tint = CyanGlow) },
+                            onClick = {
+                                showMediaMenu = false
+                                viewModel.setActiveToolMode(AiToolMode.CANVAS)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Create Image (Nano Banana)", color = CyanGlow) },
                             leadingIcon = { Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = CyanGlow) },
                             onClick = {
                                 showMediaMenu = false
@@ -873,7 +1062,11 @@ fun AssistantScreen(
                         .testTag("chat_message_input"),
                     placeholder = {
                         Text(
-                            text = "Ask JARVIS...",
+                            text = when (activeToolMode) {
+                                AiToolMode.DEEP_RESEARCH -> "Topic for Deep Research..."
+                                AiToolMode.CANVAS -> "Draft or code for Canvas..."
+                                AiToolMode.STANDARD -> "Ask JARVIS..."
+                            },
                             color = TextMuted,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -901,7 +1094,7 @@ fun AssistantScreen(
                     )
                 )
 
-                Spacer(modifier = Modifier.width(4.dp))
+                Spacer(modifier = Modifier.width(2.dp))
 
                 if (inputText.isNotBlank() || attachments.isNotEmpty()) {
                     Box(
@@ -924,28 +1117,38 @@ fun AssistantScreen(
                         )
                     }
                 } else {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(
-                                Brush.linearGradient(
-                                    if (listeningMode == VoiceListeningMode.ACTIVE_COMMAND) {
-                                        listOf(AlertCrimson, VioletAura)
-                                    } else {
-                                        listOf(ElectricBlue, VioletAura)
-                                    }
-                                )
-                            )
-                            .clickable { triggerVoiceCommand() }
-                            .testTag("voice_mic_button")
+                    IconButton(
+                        onClick = { triggerVoiceCommand() },
+                        modifier = Modifier.testTag("voice_mic_button")
                     ) {
                         Icon(
                             Icons.Filled.Mic,
                             contentDescription = "Speak to JARVIS",
-                            tint = TextPrimary,
-                            modifier = Modifier.size(21.dp)
+                            tint = if (listeningMode == VoiceListeningMode.ACTIVE_COMMAND) AlertCrimson else TextPrimary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(2.dp))
+                    // Signature Gemini Live Waveform Button
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .background(Brush.linearGradient(listOf(CyanGlow, ElectricBlue, VioletAura)))
+                            .clickable {
+                                val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                                    PackageManager.PERMISSION_GRANTED
+                                if (hasMic) viewModel.startLiveSession()
+                                else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                            .testTag("jarvis_live_button")
+                    ) {
+                        Icon(
+                            Icons.Filled.GraphicEq,
+                            contentDescription = "Start JARVIS Live",
+                            tint = ObsidianBlack,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
@@ -1005,12 +1208,18 @@ private fun EmptyAssistantWelcome(
     micRms: Float,
     speakingEnergy: Float,
     onTapOrb: () -> Unit,
+    onStartLive: () -> Unit,
+    onOpenImageStudio: () -> Unit,
+    onEnableDeepResearch: () -> Unit,
+    onEnableCanvas: () -> Unit,
+    onOpenGames: () -> Unit,
     onQuickPrompt: (String) -> Unit
 ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 8.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 8.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -1034,10 +1243,10 @@ private fun EmptyAssistantWelcome(
                 audioLevel = micRms,
                 speakingEnergy = speakingEnergy,
                 onClick = onTapOrb,
-                orbSize = 104.dp
+                orbSize = 98.dp
             )
         }
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(14.dp))
         Text(
             text = "Hello, $userName",
             style = MaterialTheme.typography.headlineMedium.copy(
@@ -1048,53 +1257,63 @@ private fun EmptyAssistantWelcome(
             ),
             textAlign = TextAlign.Center
         )
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(4.dp))
         Text(
-            text = "How can I assist you today?",
-            style = MaterialTheme.typography.bodyMedium,
+            text = "Where should we start?",
+            style = MaterialTheme.typography.titleMedium,
             color = TextSecondary,
             textAlign = TextAlign.Center
         )
-        Spacer(modifier = Modifier.height(22.dp))
+        Spacer(modifier = Modifier.height(20.dp))
 
-        val quickCommands = listOf(
-            "Scroll Reels" to "Scroll Instagram Reels",
-            "Scroll Shorts" to "Scroll YouTube Shorts",
-            "Click Photo" to "Click a photo",
-            "Live Weather" to "What's the weather in Mumbai right now?",
-            "AI Artwork" to "Generate a futuristic sparrow image",
-            "Play 2048" to "Play 2048"
+        data class WelcomeChip(
+            val title: String,
+            val icon: androidx.compose.ui.graphics.vector.ImageVector,
+            val tint: Color,
+            val onClick: () -> Unit
         )
+
+        val quickChips = listOf(
+            WelcomeChip("JARVIS Live", Icons.Filled.GraphicEq, CyanGlow, onStartLive),
+            WelcomeChip("Create Image", Icons.Filled.AutoAwesome, VioletAura, onOpenImageStudio),
+            WelcomeChip("Deep Research", Icons.Filled.Public, ElectricBlue, onEnableDeepResearch),
+            WelcomeChip("Canvas Write", Icons.Filled.EditNote, CyanGlow, onEnableCanvas),
+            WelcomeChip("Scroll Reels", Icons.Filled.AutoAwesome, CyanGlow) { onQuickPrompt("Scroll Instagram Reels") },
+            WelcomeChip("Scroll Shorts", Icons.Filled.AutoAwesome, ElectricBlue) { onQuickPrompt("Scroll YouTube Shorts") },
+            WelcomeChip("Click Photo", Icons.Filled.CameraAlt, CyanGlow) { onQuickPrompt("Click a photo") },
+            WelcomeChip("Play Games", Icons.Filled.SportsEsports, VioletAura, onOpenGames)
+        )
+
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            quickCommands.forEach { (title, cmd) ->
+            quickChips.forEach { chip ->
                 Surface(
                     shape = RoundedCornerShape(22.dp),
                     color = Color(0xCC0E162B),
                     border = BorderStroke(
-                        width = 0.8.dp,
+                        width = 0.85.dp,
                         brush = Brush.horizontalGradient(
-                            listOf(CyanGlow.copy(alpha = 0.42f), VioletAura.copy(alpha = 0.42f))
+                            listOf(chip.tint.copy(alpha = 0.45f), VioletAura.copy(alpha = 0.38f))
                         )
                     ),
-                    modifier = Modifier.clickable { onQuickPrompt(cmd) }
+                    modifier = Modifier.clickable { chip.onClick() }
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Icon(
-                            Icons.Filled.AutoAwesome,
+                            imageVector = chip.icon,
                             contentDescription = null,
-                            tint = CyanGlow,
-                            modifier = Modifier.size(14.dp)
+                            tint = chip.tint,
+                            modifier = Modifier.size(15.dp)
                         )
                         Text(
-                            text = title,
+                            text = chip.title,
                             style = MaterialTheme.typography.labelLarge,
                             color = TextPrimary
                         )
@@ -1109,10 +1328,15 @@ private fun EmptyAssistantWelcome(
 private fun ChatMessageBubble(
     message: ChatMessage,
     imagePath: String?,
+    isCurrentlySpeaking: Boolean,
     onSaveImage: (android.graphics.Bitmap) -> Unit,
-    onShareImage: (android.graphics.Bitmap) -> Unit
+    onShareImage: (android.graphics.Bitmap) -> Unit,
+    onSpeakToggle: () -> Unit,
+    onOpenInCanvas: () -> Unit,
+    onRegenerate: () -> Unit
 ) {
     val isUser = message.role == "user"
+    val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
     val bitmapState by produceState<android.graphics.Bitmap?>(initialValue = null, key1 = imagePath) {
         value = withContext(Dispatchers.IO) {
@@ -1152,7 +1376,7 @@ private fun ChatMessageBubble(
                 }
             }
         } else {
-            // Clean Gemini-style borderless editorial reply with glowing sparkle header
+            // Clean Gemini-style borderless editorial reply with Markdown & interactive toolbar
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1217,10 +1441,9 @@ private fun ChatMessageBubble(
                     }
                 }
 
-                Text(
-                    text = message.content,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = TextPrimary
+                FormattedMarkdownText(
+                    markdown = message.content,
+                    modifier = Modifier.fillMaxWidth()
                 )
 
                 if (message.sources.isNotEmpty()) {
@@ -1241,6 +1464,82 @@ private fun ChatMessageBubble(
                                 .padding(top = 2.dp)
                                 .clickable { runCatching { uriHandler.openUri(link) } }
                         )
+                    }
+                }
+
+                if (message.actionTag != "STREAMING" && message.content.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = onSpeakToggle,
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isCurrentlySpeaking) Icons.Filled.Stop else Icons.AutoMirrored.Filled.VolumeUp,
+                                contentDescription = if (isCurrentlySpeaking) "Stop listening" else "Listen aloud",
+                                tint = if (isCurrentlySpeaking) AlertCrimson else TextSecondary,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                copyPlainTextToClipboard(context, "JARVIS reply", message.content)
+                                Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                Icons.Filled.ContentCopy,
+                                contentDescription = "Copy response",
+                                tint = TextSecondary,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, message.content)
+                                }
+                                context.startActivity(Intent.createChooser(shareIntent, "Share JARVIS response"))
+                            },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                Icons.Filled.Share,
+                                contentDescription = "Share response",
+                                tint = TextSecondary,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onOpenInCanvas,
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                Icons.Filled.EditNote,
+                                contentDescription = "Edit in Canvas",
+                                tint = CyanGlow,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onRegenerate,
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                Icons.Filled.Refresh,
+                                contentDescription = "Regenerate response",
+                                tint = TextSecondary,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -1371,8 +1670,10 @@ private fun VideoStudioSheet(
 
 @Composable
 fun ConversationDrawerContent(
+    selectedTab: JarvisTab,
     conversationsState: UiState<List<Conversation>>,
     activeConversationId: String?,
+    onSelectTab: (JarvisTab) -> Unit,
     onSelectConversation: (String) -> Unit,
     onDeleteConversation: (String) -> Unit,
     onNewConversation: () -> Unit
@@ -1391,12 +1692,84 @@ fun ConversationDrawerContent(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("NEURAL ARCHIVES", style = MaterialTheme.typography.titleLarge, color = CyanGlow)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = CyanGlow, modifier = Modifier.size(20.dp))
+                    Text(
+                        text = "J.A.R.V.I.S.",
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontWeight = FontWeight.Bold,
+                            brush = Brush.horizontalGradient(listOf(CyanGlow, ElectricBlue, VioletAura))
+                        )
+                    )
+                }
                 IconButton(onClick = onNewConversation) {
                     Icon(Icons.Filled.AddComment, contentDescription = "New chat", tint = CyanGlow)
                 }
             }
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Gemini-style Navigation & JARVIS Extra Modules
+            Text("WORKSPACE & EXTRAS", style = MaterialTheme.typography.labelSmall, color = CyanGlow)
+            Spacer(modifier = Modifier.height(6.dp))
+
+            data class DrawerModule(val tab: JarvisTab, val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector)
+            val modules = listOf(
+                DrawerModule(JarvisTab.ASSISTANT, "Assistant Chat", Icons.Filled.AutoAwesome),
+                DrawerModule(JarvisTab.ARENA, "Tactical Arena (8 Games)", Icons.Filled.SportsEsports),
+                DrawerModule(JarvisTab.MEMORY, "Personal Memory Vault", Icons.Filled.Memory),
+                DrawerModule(JarvisTab.SETTINGS, "Voice, Reels & Settings", Icons.Filled.Settings)
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                modules.forEach { mod ->
+                    val isActiveTab = selectedTab == mod.tab
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (isActiveTab) ElectricBlue.copy(alpha = 0.24f) else GlassSurface,
+                        border = BorderStroke(1.dp, if (isActiveTab) CyanGlow else BorderSubtle),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelectTab(mod.tab) }
+                            .testTag("drawer_tab_${mod.tab.name.lowercase()}")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = mod.icon,
+                                contentDescription = null,
+                                tint = if (isActiveTab) CyanGlow else TextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = mod.label,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = if (isActiveTab) TextPrimary else TextSecondary
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+            HorizontalDivider(color = BorderSubtle)
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("RECENT CHATS", style = MaterialTheme.typography.labelSmall, color = CyanGlow)
+                TextButton(onClick = onNewConversation, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                    Text("+ New Chat", style = MaterialTheme.typography.labelSmall, color = CyanGlow)
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
 
             when (conversationsState) {
                 is UiState.Loading -> CircularProgressIndicator(color = CyanGlow)
@@ -1410,7 +1783,10 @@ fun ConversationDrawerContent(
                             color = TextSecondary
                         )
                     } else {
-                        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        LazyColumn(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             items(list, key = { it.id }) { conv ->
                                 val isActive = conv.id == activeConversationId
                                 Surface(

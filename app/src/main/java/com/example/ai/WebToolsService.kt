@@ -178,6 +178,52 @@ class WebToolsService {
             }
         }
 
+    suspend fun deepResearch(topic: String): Result<LiveSearchResult> =
+        withContext(Dispatchers.IO) {
+            try {
+                val clean = topic.trim()
+                if (clean.isBlank()) {
+                    return@withContext Result.failure(IllegalStateException("Empty research topic."))
+                }
+                val queries = listOf(
+                    clean,
+                    "$clean latest 2026 analysis facts",
+                    "$clean key statistics comparison impact"
+                )
+                coroutineScope {
+                    val results = queries.map { q ->
+                        async { runCatching { searchWeb(q).getOrNull() }.getOrNull() }
+                    }.mapNotNull { it.await() }
+
+                    if (results.isEmpty()) {
+                        return@coroutineScope Result.failure(
+                            IllegalStateException("Deep Research could not reach live sources for '$clean'.")
+                        )
+                    }
+
+                    val combinedSummary = StringBuilder("MULTI-SOURCE DEEP RESEARCH BRIEF FOR: $clean\n\n")
+                    val allSources = mutableListOf<String>()
+                    results.forEachIndexed { idx, res ->
+                        combinedSummary.appendLine("=== Research Angle ${idx + 1}: ${queries[idx]} ===")
+                        combinedSummary.appendLine(res.summaryContext)
+                        combinedSummary.appendLine()
+                        res.sourceLinks.forEach { link ->
+                            if (link.isNotBlank() && link !in allSources) allSources.add(link)
+                        }
+                    }
+
+                    Result.success(
+                        LiveSearchResult(
+                            summaryContext = combinedSummary.toString().trim(),
+                            sourceLinks = allSources.take(10)
+                        )
+                    )
+                }
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+
     suspend fun fetchUrlSummary(url: String): Result<LiveSearchResult> =
         withContext(Dispatchers.IO) {
             try {

@@ -88,6 +88,8 @@ class JarvisAiEngine {
                     "generate_video",
                     "live_weather",
                     "live_search",
+                    "deep_research",
+                    "start_live",
                     "system_datetime",
                     "save_memory",
                     "switch_language",
@@ -137,6 +139,8 @@ class JarvisAiEngine {
                     - system_datetime: user asks for today's date, current time, day of the week, or current year (e.g. "what is the date", "time kya hua", "aaj kaun sa din hai").
                     - live_weather: user asks for current weather/temperature/mausam (put city name in target, or empty if unspecified).
                     - live_search: user asks for ANY current news, headlines, live sports/cricket scores, live prices (gold, crypto, stocks), recent events, current leaders/winners, URLs, or explicitly asks to search/check the internet (put concise web search query in target).
+                    - deep_research: user asks for deep research, comprehensive report, or multi-source detailed investigation on a topic (put topic in target).
+                    - start_live: user asks to open JARVIS Live, start live voice chat, or have a continuous back-and-forth spoken conversation.
                     - save_memory: user asks JARVIS to remember a preference or personal fact (put short key in target and fact in detail).
                     - switch_language: user asks to speak/switch to Hindi, English, or Hinglish (put English, Hindi, or Hinglish in target).
                     - open_game: user wants to play chess, connect4, tic tac toe, cyber grid, reversi/othello, 2048, minesweeper, or memory matrix with JARVIS (put game name in target).
@@ -382,6 +386,14 @@ class JarvisAiEngine {
                 JarvisIntentDecision("live_search", trimmed, "")
             }
 
+            lower in setOf("jarvis live", "start jarvis live", "open jarvis live", "live mode", "talk live", "gemini live", "start live chat") ->
+                JarvisIntentDecision("start_live", "", "")
+
+            lower.startsWith("deep research ") || lower.startsWith("research on ") || lower.startsWith("detailed report on ") -> {
+                val topic = trimmed.replaceFirst(Regex("^(?i)(?:deep\\s+research(?:\\s+on)?|research\\s+on|detailed\\s+report\\s+on)\\s+"), "").trim()
+                if (topic.isNotBlank()) JarvisIntentDecision("deep_research", topic, "") else null
+            }
+
             lower.startsWith("remember that ") || lower.startsWith("remember ") -> {
                 val fact = trimmed.replaceFirst(Regex("^(?i)remember(?:\\s+that)?\\s+"), "").trim()
                 if (fact.isNotBlank()) JarvisIntentDecision("save_memory", "Note", fact) else null
@@ -562,6 +574,94 @@ class JarvisAiEngine {
 
         if (fullText.isBlank()) {
             throw IllegalStateException("Vision analysis returned an empty response.")
+        }
+        emit(StreamChunkEvent.Completed(fullText))
+    }
+
+    fun streamLiveConversationTurn(
+        userPrompt: String,
+        history: List<ChatMessage>,
+        memories: List<UserMemory>,
+        userName: String,
+        languageMode: LanguageMode
+    ): Flow<StreamChunkEvent> = flow {
+        val basePrompt = buildSystemPrompt(
+            userName = userName,
+            languageMode = languageMode,
+            memories = memories,
+            liveContext = null
+        )
+        val liveInstruction = """
+            $basePrompt
+
+            LIVE VOICE CONVERSATION MODE:
+            - You are in a live real-time voice call with $userName (similar to Gemini Live).
+            - Keep answers natural, warm, concise (2-4 spoken sentences max unless asked for depth), and directly conversational.
+            - Avoid markdown symbols (*, #, ```, bullet lists) so speech synthesis reads effortlessly like natural human dialogue.
+        """.trimIndent()
+
+        val primary = buildChatModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, liveInstruction)
+        val fallback = buildChatModel("gemini-4-hydrogen", ThinkingLevel.LOW, liveInstruction)
+
+        val recentHistory = history
+            .filter { it.role == "user" || it.role == "model" }
+            .takeLast(12)
+            .map { content(role = it.role) { text(it.content) } }
+
+        val fullText = runWithFallback(primary, fallback) { model ->
+            val chat = model.startChat(history = recentHistory)
+            val accumulated = StringBuilder()
+            chat.sendMessageStream(userPrompt).collect { chunk ->
+                val delta = chunk.text
+                if (!delta.isNullOrEmpty()) {
+                    accumulated.append(delta)
+                    emit(StreamChunkEvent.Delta(accumulated.toString()))
+                }
+            }
+            accumulated.toString()
+        }
+        if (fullText.isBlank()) {
+            throw IllegalStateException("Live link returned an empty response.")
+        }
+        emit(StreamChunkEvent.Completed(fullText))
+    }
+
+    fun streamCanvasRefinement(
+        currentDocument: String,
+        instruction: String,
+        userName: String,
+        languageMode: LanguageMode
+    ): Flow<StreamChunkEvent> = flow {
+        val systemInstruction = """
+            ${buildSystemPrompt(userName, languageMode, emptyList(), null)}
+            CANVAS WORKSPACE MODE:
+            - Return ONLY the updated/refined document or code artifact without conversational filler before or after it.
+            - Preserve clean formatting, headings, and fenced code blocks where appropriate.
+        """.trimIndent()
+
+        val primary = buildChatModel("gemini-4-hydrogen", ThinkingLevel.LOW, systemInstruction)
+        val fallback = buildChatModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, systemInstruction)
+        val prompt = """
+            USER REFINEMENT INSTRUCTION:
+            $instruction
+
+            CURRENT CANVAS CONTENT:
+            $currentDocument
+        """.trimIndent()
+
+        val fullText = runWithFallback(primary, fallback) { model ->
+            val accumulated = StringBuilder()
+            model.generateContentStream(prompt).collect { chunk ->
+                val delta = chunk.text
+                if (!delta.isNullOrEmpty()) {
+                    accumulated.append(delta)
+                    emit(StreamChunkEvent.Delta(accumulated.toString()))
+                }
+            }
+            accumulated.toString()
+        }
+        if (fullText.isBlank()) {
+            throw IllegalStateException("Canvas refinement returned an empty response.")
         }
         emit(StreamChunkEvent.Completed(fullText))
     }
