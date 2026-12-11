@@ -96,6 +96,9 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.ChatMessage
 import com.example.data.model.Conversation
@@ -156,8 +159,20 @@ fun AssistantScreen(
     val errorBanner by viewModel.errorBanner.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
     val accessibilityPromptNeeded by viewModel.accessibilityPromptNeeded.collectAsStateWithLifecycle()
+    val overlayPermissionNeeded by viewModel.overlayPermissionNeeded.collectAsStateWithLifecycle()
     val attachments by viewModel.pendingAttachments.collectAsStateWithLifecycle()
     val localImagePaths by viewModel.localImagePaths.collectAsStateWithLifecycle()
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshOverlayPermissionState()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     var inputText by remember { mutableStateOf("") }
     var showMediaMenu by remember { mutableStateOf(false) }
@@ -461,6 +476,38 @@ fun AssistantScreen(
                     )
                     IconButton(onClick = { viewModel.dismissStatus() }, modifier = Modifier.size(28.dp)) {
                         Icon(Icons.Filled.Close, contentDescription = "Dismiss status", tint = CyanGlow)
+                    }
+                }
+            }
+        }
+
+        AnimatedVisibility(visible = overlayPermissionNeeded) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp),
+                shape = RoundedCornerShape(14.dp),
+                color = ElectricBlue.copy(alpha = 0.18f),
+                border = BorderStroke(1.dp, CyanGlow)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Allow \"Display over other apps\" so JARVIS floats over Instagram & other apps when you say \"Hey JARVIS\".",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = { viewModel.openOverlayPermissionSettings() },
+                        modifier = Modifier.testTag("grant_overlay_permission_button")
+                    ) {
+                        Text("Allow", color = CyanGlow)
+                    }
+                    IconButton(onClick = { viewModel.dismissOverlayPrompt() }, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Filled.Close, contentDescription = "Dismiss overlay prompt", tint = TextSecondary)
                     }
                 }
             }

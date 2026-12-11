@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -80,6 +81,7 @@ import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.JarvisTheme
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.voice.JarvisVoiceService
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
@@ -88,6 +90,9 @@ import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -106,11 +111,14 @@ private data class FirebaseBootstrap(
 )
 
 class MainActivity : ComponentActivity() {
+    private val _pendingVoiceCommand = MutableStateFlow<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         // Mandatory Step 1: Configure App Check with launch intent before any UI or Firebase calls
         configureAppCheck(this, intent)
+        extractPendingVoiceCommand(intent)
 
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
@@ -118,14 +126,44 @@ class MainActivity : ComponentActivity() {
         )
         setContent {
             JarvisTheme {
-                AppNavigation()
+                AppNavigation(
+                    pendingVoiceCommand = _pendingVoiceCommand.asStateFlow(),
+                    onConsumePendingVoiceCommand = { _pendingVoiceCommand.value = null }
+                )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractPendingVoiceCommand(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        JarvisVoiceService.setAppInForeground(this, true)
+    }
+
+    override fun onPause() {
+        JarvisVoiceService.setAppInForeground(this, false)
+        super.onPause()
+    }
+
+    private fun extractPendingVoiceCommand(intent: Intent?) {
+        val cmd = intent?.getStringExtra(JarvisVoiceService.EXTRA_PENDING_VOICE_COMMAND)
+        if (!cmd.isNullOrBlank()) {
+            _pendingVoiceCommand.value = cmd
+            intent.removeExtra(JarvisVoiceService.EXTRA_PENDING_VOICE_COMMAND)
         }
     }
 }
 
 @Composable
-fun AppNavigation() {
+fun AppNavigation(
+    pendingVoiceCommand: StateFlow<String?> = MutableStateFlow(null),
+    onConsumePendingVoiceCommand: () -> Unit = {}
+) {
     val appContext = LocalContext.current.applicationContext
     var bootstrap by remember { mutableStateOf<FirebaseBootstrap?>(null) }
 
@@ -144,7 +182,12 @@ fun AppNavigation() {
     if (ready == null) {
         JarvisBootSplash()
     } else {
-        AppAuthenticatedNavigation(auth = ready.auth, db = ready.db)
+        AppAuthenticatedNavigation(
+            auth = ready.auth,
+            db = ready.db,
+            pendingVoiceCommand = pendingVoiceCommand,
+            onConsumePendingVoiceCommand = onConsumePendingVoiceCommand
+        )
     }
 }
 
@@ -178,7 +221,9 @@ private fun JarvisBootSplash() {
 @Composable
 private fun AppAuthenticatedNavigation(
     auth: FirebaseAuth,
-    db: FirebaseFirestore
+    db: FirebaseFirestore,
+    pendingVoiceCommand: StateFlow<String?>,
+    onConsumePendingVoiceCommand: () -> Unit
 ) {
     val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
     val user = currentUser
@@ -205,6 +250,14 @@ private fun AppAuthenticatedNavigation(
                     }
                 }
             )
+            val pendingCmd by pendingVoiceCommand.collectAsStateWithLifecycle()
+            LaunchedEffect(pendingCmd) {
+                val cmd = pendingCmd
+                if (!cmd.isNullOrBlank()) {
+                    onConsumePendingVoiceCommand()
+                    viewModel.sendMessage(cmd, fromVoice = true)
+                }
+            }
             JarvisMainShell(viewModel = viewModel)
         }
     }

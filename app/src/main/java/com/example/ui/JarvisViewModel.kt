@@ -1,9 +1,15 @@
 package com.example.ui
 
+import android.Manifest
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import android.util.Log
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.JarvisAiEngine
@@ -95,6 +101,9 @@ class JarvisViewModel(
     private val _accessibilityPromptNeeded = MutableStateFlow(false)
     val accessibilityPromptNeeded: StateFlow<Boolean> = _accessibilityPromptNeeded.asStateFlow()
 
+    private val _overlayPermissionNeeded = MutableStateFlow(false)
+    val overlayPermissionNeeded: StateFlow<Boolean> = _overlayPermissionNeeded.asStateFlow()
+
     private val _pendingAttachments = MutableStateFlow<List<PendingAttachment>>(emptyList())
     val pendingAttachments: StateFlow<List<PendingAttachment>> = _pendingAttachments.asStateFlow()
 
@@ -184,21 +193,52 @@ class JarvisViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), OrbState.IDLE)
 
     private var activeInferenceJob: Job? = null
+    private var hasSyncedInitialWakeWord = false
+    private var lastVoiceQuery: String = ""
+    private var lastOverlayReply: String? = null
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
             _localImagePaths.value = loadSavedImagePaths()
             repository.ensureUserProfile(currentUserId, defaultDisplayName)
         }
+        ttsManager.onSpeechFinished = {
+            if (!JarvisVoiceService.isAppInForeground && lastOverlayReply != null) {
+                JarvisVoiceService.updateOverlay(
+                    context = context,
+                    status = "DONE",
+                    query = lastVoiceQuery.takeIf { it.isNotBlank() },
+                    reply = lastOverlayReply,
+                    accentHex = "#00E676",
+                    autoCollapseMs = 5500L
+                )
+            }
+        }
         viewModelScope.launch {
             userProfileState.collect { state ->
                 if (state is UiState.Success) {
                     val p = state.data
+                    val langMode = LanguageMode.fromString(p.preferredLanguage)
                     ttsManager.updateSettings(
-                        language = LanguageMode.fromString(p.preferredLanguage),
+                        language = langMode,
                         newPitch = p.ttsPitch.toFloat(),
                         newRate = p.ttsSpeed.toFloat()
                     )
+                    if (!hasSyncedInitialWakeWord) {
+                        hasSyncedInitialWakeWord = true
+                        if (p.wakeWordEnabled) {
+                            val hasMic = ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.RECORD_AUDIO
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (hasMic && JarvisVoiceService.listeningMode.value == VoiceListeningMode.OFF) {
+                                JarvisVoiceService.startWakeWordMode(context, langMode.localeTag)
+                            }
+                            if (!canDrawOverlays()) {
+                                _overlayPermissionNeeded.value = true
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -211,6 +251,7 @@ class JarvisViewModel(
                     }
                     is VoiceEvent.CommandRecognized -> {
                         _statusBanner.value = null
+                        lastVoiceQuery = event.text
                         sendMessage(event.text, fromVoice = true)
                     }
                     is VoiceEvent.StopSpeechRequested -> {
@@ -248,6 +289,37 @@ class JarvisViewModel(
 
     fun dismissAccessibilityPrompt() {
         _accessibilityPromptNeeded.value = false
+    }
+
+    fun dismissOverlayPrompt() {
+        _overlayPermissionNeeded.value = false
+    }
+
+    fun canDrawOverlays(): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) Settings.canDrawOverlays(context) else true
+
+    fun refreshOverlayPermissionState() {
+        if (canDrawOverlays()) {
+            _overlayPermissionNeeded.value = false
+            val profile = currentProfile()
+            if (profile.wakeWordEnabled && JarvisVoiceService.listeningMode.value != VoiceListeningMode.OFF) {
+                JarvisVoiceService.setAppInForeground(context, true)
+            }
+        }
+    }
+
+    fun openOverlayPermissionSettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            runCatching {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:${context.packageName}")
+                ).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+            }
+        }
     }
 
     fun stopSpeaking() {
@@ -383,6 +455,17 @@ class JarvisViewModel(
                 }
 
                 _isThinking.value = true
+                if (fromVoice && !JarvisVoiceService.isAppInForeground) {
+                    lastVoiceQuery = text
+                    lastOverlayReply = null
+                    JarvisVoiceService.updateOverlay(
+                        context = context,
+                        status = "THINKING",
+                        query = text,
+                        reply = "Processing...",
+                        accentHex = "#7C4DFF"
+                    )
+                }
                 val decision = aiEngine.classifyIntent(text)
                 Log.d(TAG, "Classified intent: $decision")
 
@@ -505,7 +588,35 @@ class JarvisViewModel(
                         appendAssistantReply(convId, msg, "video_info", "VEO_API_REQUIRED", emptyList(), speak = profile.voiceEnabled)
                     }
 
+                    "system_datetime" -> {
+                        _isThinking.value = false
+                        val clockSummary = aiEngine.formatCurrentSystemClockContext()
+                        val lang = LanguageMode.fromString(profile.preferredLanguage)
+                        val reply = when (lang) {
+                            LanguageMode.HINDI -> "अभी का समय और तारीख: $clockSummary"
+                            LanguageMode.HINGLISH -> "Abhi ka system clock hai: $clockSummary"
+                            LanguageMode.ENGLISH -> "Current system date and time: $clockSummary"
+                        }
+                        appendAssistantReply(
+                            convId,
+                            reply,
+                            "action",
+                            "SYSTEM_CLOCK",
+                            emptyList(),
+                            speak = profile.voiceEnabled
+                        )
+                    }
+
                     "live_weather" -> {
+                        if (fromVoice && !JarvisVoiceService.isAppInForeground) {
+                            JarvisVoiceService.updateOverlay(
+                                context = context,
+                                status = "WEATHER",
+                                query = text,
+                                reply = "Fetching live weather...",
+                                accentHex = "#00E5FF"
+                            )
+                        }
                         val weatherRes = webTools.fetchLiveWeather(decision.target)
                         weatherRes.onSuccess { live ->
                             runStreamingChatTurn(convId, text, profile, live.summaryContext, live.sourceLinks, "search", "LIVE_WEATHER")
@@ -524,6 +635,15 @@ class JarvisViewModel(
 
                     "live_search" -> {
                         val searchQuery = decision.target.ifBlank { text }
+                        if (fromVoice && !JarvisVoiceService.isAppInForeground) {
+                            JarvisVoiceService.updateOverlay(
+                                context = context,
+                                status = "SEARCHING WEB",
+                                query = text,
+                                reply = "Searching live internet...",
+                                accentHex = "#00E5FF"
+                            )
+                        }
                         val searchRes = webTools.searchWeb(searchQuery)
                         searchRes.onSuccess { live ->
                             runStreamingChatTurn(convId, text, profile, live.summaryContext, live.sourceLinks, "search", "LIVE_WEB")
@@ -549,6 +669,16 @@ class JarvisViewModel(
                 _isThinking.value = false
                 _streamingReply.value = null
                 _errorBanner.value = "JARVIS neural link timed out. Please try again."
+                if (fromVoice && !JarvisVoiceService.isAppInForeground) {
+                    JarvisVoiceService.updateOverlay(
+                        context = context,
+                        status = "ERROR",
+                        query = text,
+                        reply = "Neural link timed out. Please try again.",
+                        accentHex = "#FF5252",
+                        autoCollapseMs = 5500L
+                    )
+                }
             } catch (e: CancellationException) {
                 _isThinking.value = false
                 _streamingReply.value = null
@@ -557,7 +687,18 @@ class JarvisViewModel(
                 Log.e(TAG, "JARVIS inference failed", e)
                 _isThinking.value = false
                 _streamingReply.value = null
-                _errorBanner.value = e.localizedMessage ?: "An unexpected error occurred."
+                val msg = e.localizedMessage ?: "An unexpected error occurred."
+                _errorBanner.value = msg
+                if (fromVoice && !JarvisVoiceService.isAppInForeground) {
+                    JarvisVoiceService.updateOverlay(
+                        context = context,
+                        status = "ERROR",
+                        query = text,
+                        reply = msg,
+                        accentHex = "#FF5252",
+                        autoCollapseMs = 5500L
+                    )
+                }
             }
         }
     }
@@ -588,6 +729,15 @@ class JarvisViewModel(
                 is StreamChunkEvent.Delta -> {
                     _isThinking.value = false
                     _streamingReply.value = event.accumulatedText
+                    if (!JarvisVoiceService.isAppInForeground) {
+                        JarvisVoiceService.updateOverlay(
+                            context = context,
+                            status = "RESPONDING",
+                            query = prompt,
+                            reply = event.accumulatedText,
+                            accentHex = "#00E5FF"
+                        )
+                    }
                 }
                 is StreamChunkEvent.Completed -> {
                     finalReply = event.fullText
@@ -696,8 +846,15 @@ class JarvisViewModel(
         }
         if (enable) {
             JarvisVoiceService.startWakeWordMode(context, lang.localeTag)
-            _statusBanner.value = "Hey JARVIS wake-word listening enabled."
+            if (!canDrawOverlays()) {
+                _overlayPermissionNeeded.value = true
+                _statusBanner.value = "Hey JARVIS ON. Allow \"Display over other apps\" for the floating Orb."
+            } else {
+                _overlayPermissionNeeded.value = false
+                _statusBanner.value = "Hey JARVIS & floating Orb active everywhere."
+            }
         } else {
+            _overlayPermissionNeeded.value = false
             JarvisVoiceService.stopService(context)
             _statusBanner.value = "Background wake-word listening paused."
         }
@@ -843,6 +1000,17 @@ class JarvisViewModel(
                 sources = sources
             )
         )
+        lastOverlayReply = content
+        if (!JarvisVoiceService.isAppInForeground) {
+            JarvisVoiceService.updateOverlay(
+                context = context,
+                status = if (speak) "SPEAKING" else "DONE",
+                query = lastVoiceQuery.takeIf { it.isNotBlank() },
+                reply = content,
+                accentHex = "#00E676",
+                autoCollapseMs = if (speak) 0L else 6000L
+            )
+        }
         if (speak) {
             ttsManager.speak(content)
         }

@@ -51,6 +51,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.auth.signOut
 import com.example.data.model.AiModelMode
@@ -85,6 +88,19 @@ fun SettingsScreen(
     val profileState by viewModel.userProfileState.collectAsStateWithLifecycle()
     val profile = (profileState as? UiState.Success)?.data ?: UserProfile()
     val isAccessibilityConnected by viewModel.isAccessibilityConnected.collectAsStateWithLifecycle()
+    var hasOverlayPermission by remember { mutableStateOf(viewModel.canDrawOverlays()) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasOverlayPermission = viewModel.canDrawOverlays()
+                viewModel.refreshOverlayPermissionState()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val installedApps by produceState(initialValue = emptyList<com.example.device.InstalledAppInfo>()) {
         value = withContext(Dispatchers.IO) { viewModel.deviceController.listInstalledApps() }
     }
@@ -200,6 +216,35 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Test JARVIS Voice", color = CyanGlow)
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Floating Orb Over Other Apps", style = MaterialTheme.typography.bodyLarge, color = TextPrimary)
+                        Text("Shows Gemini-style floating JARVIS Orb & HUD over Instagram, YouTube, and other apps", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                    }
+                    TelemetryBadge(
+                        label = if (hasOverlayPermission) "ACTIVE" else "REQUIRED",
+                        dotColor = if (hasOverlayPermission) SuccessEmerald else WarningAmber
+                    )
+                }
+
+                Button(
+                    onClick = { viewModel.openOverlayPermissionSettings() },
+                    modifier = Modifier.fillMaxWidth().testTag("settings_overlay_permission_button"),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (hasOverlayPermission) ObsidianBlack else CyanGlow,
+                        contentColor = if (hasOverlayPermission) CyanGlow else ObsidianBlack
+                    )
+                ) {
+                    Text(
+                        text = if (hasOverlayPermission) "Manage Display Over Apps" else "Allow Floating Orb Over Apps",
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
         }

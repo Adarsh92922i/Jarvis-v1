@@ -31,6 +31,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 private const val TAG = "JarvisAiEngine"
 private const val PRIMARY_TIMEOUT_MS = 25_000L
@@ -83,6 +87,7 @@ class JarvisAiEngine {
                     "generate_video",
                     "live_weather",
                     "live_search",
+                    "system_datetime",
                     "save_memory",
                     "switch_language",
                     "open_game",
@@ -127,13 +132,14 @@ class JarvisAiEngine {
                     - open_settings: user wants to open Android settings.
                     - generate_image: user asks to generate, draw, create, or imagine an image/picture/artwork (put full clean visual prompt in target).
                     - generate_video: user asks to generate/create a video or animation (put prompt in target).
-                    - live_weather: user asks for current weather/temperature (put city name in target, or empty if unspecified).
-                    - live_search: user asks for current news, live scores, recent events, real-time web lookup, or explicitly asks to search the internet (put search query in target).
+                    - system_datetime: user asks for today's date, current time, day of the week, or current year (e.g. "what is the date", "time kya hua", "aaj kaun sa din hai").
+                    - live_weather: user asks for current weather/temperature/mausam (put city name in target, or empty if unspecified).
+                    - live_search: user asks for ANY current news, headlines, live sports/cricket scores, live prices (gold, crypto, stocks), recent events, current leaders/winners, URLs, or explicitly asks to search/check the internet (put concise web search query in target).
                     - save_memory: user asks JARVIS to remember a preference or personal fact (put short key in target and fact in detail).
                     - switch_language: user asks to speak/switch to Hindi, English, or Hinglish (put English, Hindi, or Hinglish in target).
                     - open_game: user wants to play chess, connect4, tic tac toe, or cyber grid with JARVIS (put game name in target).
                     - stop_speaking: user says stop, stop speaking, quiet, chup, ruko.
-                    - chat: general conversation, coding, reasoning, knowledge questions, greetings, or explanations.
+                    - chat: general conversation, coding, reasoning, knowledge questions, greetings, or explanations that do not require real-time web lookup.
                     """.trimIndent()
                 )
             }
@@ -327,10 +333,34 @@ class JarvisAiEngine {
                 JarvisIntentDecision("generate_video", trimmed, "")
             }
 
-            "weather" in lower -> {
-                val cityMatch = Regex("(?i)weather\\s+(?:in|at|for|of)\\s+([a-zA-Z\\s]+)").find(trimmed)
+            "weather" in lower || "mausam" in lower || "temperature" in lower -> {
+                val cityMatch = Regex("(?i)(?:weather|mausam|temperature)\\s+(?:in|at|for|of|mein|me)\\s+([a-zA-Z\\s]+)").find(trimmed)
                 val city = cityMatch?.groupValues?.getOrNull(1)?.trim().orEmpty()
                 JarvisIntentDecision("live_weather", city, "")
+            }
+
+            isSystemDateTimeQuery(lower) -> {
+                JarvisIntentDecision("system_datetime", lower, "")
+            }
+
+            "http://" in lower || "https://" in lower -> {
+                JarvisIntentDecision("live_search", trimmed, "")
+            }
+
+            lower.startsWith("search ") || lower.startsWith("google ") || lower.startsWith("look up ") ||
+                "search the internet" in lower || "search online" in lower || "search on google" in lower -> {
+                val q = trimmed.replaceFirst(
+                    Regex("^(?i)(?:search(?:\\s+the\\s+internet|\\s+online|\\s+on\\s+google)?(?:\\s+for)?|google|look\\s+up)\\s+"),
+                    ""
+                ).trim().ifBlank { trimmed }
+                JarvisIntentDecision("live_search", q, "")
+            }
+
+            "latest news" in lower || "today's news" in lower || "today news" in lower ||
+                "aaj ki news" in lower || "taaza khabar" in lower || "breaking news" in lower ||
+                "live score" in lower || "cricket score" in lower || "ipl score" in lower ||
+                "bitcoin price" in lower || "btc price" in lower || "gold price" in lower -> {
+                JarvisIntentDecision("live_search", trimmed, "")
             }
 
             lower.startsWith("remember that ") || lower.startsWith("remember ") -> {
@@ -340,6 +370,44 @@ class JarvisAiEngine {
 
             else -> null
         }
+    }
+
+    private fun isSystemDateTimeQuery(lower: String): Boolean {
+        val normalized = lower.replace("?", "").trim()
+        val exactDateTimeQueries = setOf(
+            "date",
+            "today date",
+            "today's date",
+            "what is the date",
+            "what's the date",
+            "whats the date",
+            "what is today's date",
+            "what is todays date",
+            "aaj ki date",
+            "aaj ki tarikh",
+            "aaj kya tarikh hai",
+            "tarikh kya hai",
+            "time",
+            "current time",
+            "what is the time",
+            "what's the time",
+            "whats the time",
+            "what time is it",
+            "time kya hua",
+            "time kya hua hai",
+            "kitne baje hain",
+            "kitne baje hai",
+            "samay kya hua hai",
+            "what day is it",
+            "what day is today",
+            "today day",
+            "aaj kaun sa din hai",
+            "aaj kya din hai",
+            "date and time",
+            "time and date"
+        )
+        if (normalized in exactDateTimeQueries) return true
+        return Regex("^(?:tell me |check |show )?(?:the )?(?:current )?(?:date|time|day|date and time)(?: right now| today)?$").matches(normalized)
     }
 
     fun streamChatReply(
@@ -465,6 +533,13 @@ class JarvisAiEngine {
         }
     }
 
+    fun formatCurrentSystemClockContext(now: Date = Date()): String {
+        val tz = TimeZone.getDefault()
+        val dateFmt = SimpleDateFormat("EEEE, MMMM d, yyyy", Locale.ENGLISH).apply { timeZone = tz }
+        val timeFmt = SimpleDateFormat("h:mm a (HH:mm)", Locale.ENGLISH).apply { timeZone = tz }
+        return "${dateFmt.format(now)} at ${timeFmt.format(now)} [${tz.id}]"
+    }
+
     private fun buildSystemPrompt(
         userName: String,
         languageMode: LanguageMode,
@@ -481,12 +556,14 @@ class JarvisAiEngine {
             LanguageMode.HINDI -> "Respond naturally in conversational Hindi (Devanagari script), keeping technical terms clear."
             LanguageMode.HINGLISH -> "Respond naturally in smooth Hinglish (conversational Hindi + English mix in Latin script) just like a smart modern Indian AI assistant."
         }
+        val systemClock = formatCurrentSystemClockContext()
         return buildString {
             appendLine("You are JARVIS, an advanced futuristic personal AI operating system inside the user's Android smartphone, inspired by Tony Stark's JARVIS.")
             appendLine("User's preferred name: $userName.")
+            appendLine("Current Device System Clock: $systemClock")
             appendLine("Personality: Intelligent, calm, composed, subtly witty, loyal, conversational, and crisp — never robotic or generic.")
             appendLine("Language preference: $langDirective (Also seamlessly adapt if the user writes in Hindi, English, or Hinglish.)")
-            appendLine("Honesty rule: Never claim to have performed a device action or video synthesis unless confirmed. Clearly distinguish live web/weather data from general knowledge.")
+            appendLine("Capabilities & Honesty rule: You DO have real-time access to the Android device's System Clock above and live web/weather tools when supplied in context. Never claim you cannot check today's date or time. Never claim to have performed a device action or video synthesis unless confirmed. Clearly distinguish live web/weather results from general knowledge.")
             appendLine("Stored User Memories & Approved Preferences:")
             appendLine(memoryBlock)
             if (!liveContext.isNullOrBlank()) {
