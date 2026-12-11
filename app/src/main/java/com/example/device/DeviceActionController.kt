@@ -1,5 +1,6 @@
 package com.example.device
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -8,6 +9,7 @@ import android.os.Build
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Log
+import androidx.core.content.ContextCompat
 
 private const val TAG = "DeviceActionController"
 
@@ -114,7 +116,7 @@ class DeviceActionController(private val context: Context) {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             if (intent.resolveActivity(context.packageManager) != null) {
-                context.startActivity(intent)
+                startActivitySafely(intent)
                 DeviceActionResult.Executed("OPEN_CAMERA", "Opened the device camera.")
             } else {
                 DeviceActionResult.Unavailable("OPEN_CAMERA", "No camera activity is available on this device.")
@@ -125,6 +127,46 @@ class DeviceActionController(private val context: Context) {
         }
     }
 
+    fun takePhotoWithCamera(useFrontCamera: Boolean = false): DeviceActionResult {
+        val accService = JarvisAccessibilityService.instance
+        if (accService != null && accService.isCameraAppInForeground() && !useFrontCamera) {
+            if (accService.clickCameraShutter()) {
+                return DeviceActionResult.Executed("PHOTO_CLICKED", "Clicked the shutter in your Camera app.")
+            }
+        }
+
+        val hasCameraPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!hasCameraPerm) {
+            return DeviceActionResult.NeedsPermission(
+                "CAMERA_PERMISSION_REQUIRED",
+                "Camera permission is required so JARVIS can click photos and selfies automatically."
+            )
+        }
+
+        return try {
+            val intent = Intent(context, QuickCameraCaptureActivity::class.java).apply {
+                putExtra(QuickCameraCaptureActivity.EXTRA_USE_FRONT_CAMERA, useFrontCamera)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+            if (startActivitySafely(intent)) {
+                DeviceActionResult.Executed(
+                    "PHOTO_CAPTURE_STARTED",
+                    if (useFrontCamera) "Opening JARVIS front optics to click your selfie..."
+                    else "Opening JARVIS optics to click your photo..."
+                )
+            } else {
+                DeviceActionResult.Unavailable(
+                    "PHOTO_CAPTURE_FAILED",
+                    "Android blocked background camera launch. Say \"Hey JARVIS\" inside the app or tap the orb to snap."
+                )
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to launch QuickCameraCaptureActivity", e)
+            DeviceActionResult.Unavailable("PHOTO_CAPTURE_FAILED", "Could not start camera capture: ${e.localizedMessage}")
+        }
+    }
+
     fun openDialer(phoneNumber: String? = null): DeviceActionResult {
         return try {
             val uri = if (!phoneNumber.isNullOrBlank()) Uri.parse("tel:${phoneNumber.trim()}") else null
@@ -132,7 +174,7 @@ class DeviceActionController(private val context: Context) {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             if (intent.resolveActivity(context.packageManager) != null) {
-                context.startActivity(intent)
+                startActivitySafely(intent)
                 DeviceActionResult.Executed("OPEN_DIALER", "Opened the phone dialer.")
             } else {
                 DeviceActionResult.Unavailable("OPEN_DIALER", "Phone dialer is unavailable on this device.")
@@ -148,7 +190,7 @@ class DeviceActionController(private val context: Context) {
             val intent = Intent(Settings.ACTION_SETTINGS).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(intent)
+            startActivitySafely(intent)
             DeviceActionResult.Executed("OPEN_SETTINGS", "Opened Android system settings.")
         } catch (e: Exception) {
             DeviceActionResult.Unavailable("OPEN_SETTINGS", "Unable to open settings: ${e.localizedMessage}")
@@ -160,10 +202,25 @@ class DeviceActionController(private val context: Context) {
             val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(intent)
+            startActivitySafely(intent)
             DeviceActionResult.Executed("ACCESSIBILITY_SETTINGS", "Opened Accessibility settings.")
         } catch (e: Exception) {
             DeviceActionResult.Unavailable("ACCESSIBILITY_SETTINGS", "Unable to open accessibility settings.")
+        }
+    }
+
+    fun openAppDetailsSettings(): DeviceActionResult {
+        return try {
+            val intent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:${context.packageName}")
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivitySafely(intent)
+            DeviceActionResult.Executed("APP_DETAILS_SETTINGS", "Opened JARVIS App Info.")
+        } catch (e: Exception) {
+            DeviceActionResult.Unavailable("APP_DETAILS_SETTINGS", "Unable to open App Info settings.")
         }
     }
 
@@ -180,8 +237,7 @@ class DeviceActionController(private val context: Context) {
                 setPackage(pkg)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            if (reelsIntent.resolveActivity(context.packageManager) != null) {
-                context.startActivity(reelsIntent)
+            if (reelsIntent.resolveActivity(context.packageManager) != null && startActivitySafely(reelsIntent)) {
                 DeviceActionResult.Executed("INSTAGRAM_REELS", "Opened Instagram Reels.")
             } else if (launchPackage(pkg)) {
                 DeviceActionResult.Executed("INSTAGRAM_OPENED", "Opened Instagram app.")
@@ -211,8 +267,7 @@ class DeviceActionController(private val context: Context) {
                 setPackage(pkg)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            if (shortsIntent.resolveActivity(context.packageManager) != null) {
-                context.startActivity(shortsIntent)
+            if (shortsIntent.resolveActivity(context.packageManager) != null && startActivitySafely(shortsIntent)) {
                 DeviceActionResult.Executed("YOUTUBE_SHORTS", "Opened YouTube Shorts in the YouTube app.")
             } else if (launchPackage(pkg)) {
                 DeviceActionResult.Executed("YOUTUBE_OPENED", "Opened the YouTube app.")
@@ -233,7 +288,7 @@ class DeviceActionController(private val context: Context) {
         val service = JarvisAccessibilityService.instance
             ?: return DeviceActionResult.NeedsPermission(
                 "ACCESSIBILITY_REQUIRED",
-                "JARVIS Accessibility Service is not enabled yet. Enable 'JARVIS Voice Automation' in Android Accessibility Settings to scroll Reels/Shorts or pause/like by voice."
+                "Enable 'JARVIS Voice Automation' in Accessibility Settings to scroll Reels & YouTube. (On Android 13+ sideloaded APKs: open JARVIS App Info → ⋮ top-right → Allow restricted settings first.)"
             )
 
         val ok = when (action) {
@@ -253,6 +308,24 @@ class DeviceActionController(private val context: Context) {
                 "UI_AUTOMATION_FAILED",
                 "Could not locate or perform '$action' on the currently visible screen."
             )
+        }
+    }
+
+    private fun startActivitySafely(intent: Intent): Boolean {
+        return try {
+            context.startActivity(intent)
+            true
+        } catch (bgEx: Exception) {
+            val accService = JarvisAccessibilityService.instance
+            if (accService != null) {
+                runCatching {
+                    accService.startActivity(intent)
+                    true
+                }.getOrDefault(false)
+            } else {
+                Log.e(TAG, "Failed launching activity from context", bgEx)
+                false
+            }
         }
     }
 

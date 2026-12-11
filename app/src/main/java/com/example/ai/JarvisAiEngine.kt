@@ -81,6 +81,7 @@ class JarvisAiEngine {
                     "media_pause_resume",
                     "media_like",
                     "open_camera",
+                    "take_photo",
                     "open_dialer",
                     "open_settings",
                     "generate_image",
@@ -96,7 +97,7 @@ class JarvisAiEngine {
                 description = "The primary intent of the user command."
             ),
             "target" to Schema.string(
-                description = "Target entity: app name (e.g. Instagram, WhatsApp), city for weather, search query, image prompt, language (English/Hindi/Hinglish), game name (chess/connect4/tictactoe/cybergrid), or memory key."
+                description = "Target entity: app name (e.g. Instagram, WhatsApp), 'front'/'back' for take_photo, city for weather, search query, image prompt, language (English/Hindi/Hinglish), game name (chess/connect4/tictactoe/cybergrid/reversi/game2048/minesweeper/memory), or memory key."
             ),
             "detail" to Schema.string(
                 description = "Optional extra detail such as memory value, artistic style, or phone number."
@@ -120,24 +121,25 @@ class JarvisAiEngine {
                 text(
                     """
                     You are JARVIS's fast command intent classifier. Classify the user's English, Hindi, or Hinglish message into the most accurate intent:
-                    - open_instagram_reels: user wants to open Instagram Reels.
-                    - open_youtube_shorts: user wants to open YouTube Shorts.
+                    - open_instagram_reels: user wants to open Instagram Reels (not scroll existing reels).
+                    - open_youtube_shorts: user wants to open YouTube Shorts (not scroll YouTube).
                     - open_app: user wants to open an Android app (set target to the app name like Instagram, YouTube, WhatsApp, Chrome, Calculator, Gallery, Maps, Spotify).
-                    - media_next: user says next reel, next short, scroll down, agla video, next video.
-                    - media_previous: user says previous reel, previous short, scroll up, pichla video.
+                    - media_next: user says scroll reels, scroll YouTube, scroll YT, scroll shorts, swipe up, scroll down, next reel, next short, agla video, next video.
+                    - media_previous: user says scroll up, swipe down, previous reel, previous short, pichla video.
                     - media_pause_resume: user says pause, resume, play, roko video.
                     - media_like: user explicitly asks to like the current reel/short/video.
-                    - open_camera: user wants to open camera / take photo.
+                    - take_photo: user wants JARVIS to click/take/capture a real photo or selfie right now (set target to "front" for selfie/front camera, otherwise "back").
+                    - open_camera: user just wants to open the camera app without clicking.
                     - open_dialer: user wants to open phone/dialer or call someone (put number in target if given).
                     - open_settings: user wants to open Android settings.
-                    - generate_image: user asks to generate, draw, create, or imagine an image/picture/artwork (put full clean visual prompt in target).
+                    - generate_image: user asks to generate, draw, create, or imagine AI artwork/picture (put full clean visual prompt in target).
                     - generate_video: user asks to generate/create a video or animation (put prompt in target).
                     - system_datetime: user asks for today's date, current time, day of the week, or current year (e.g. "what is the date", "time kya hua", "aaj kaun sa din hai").
                     - live_weather: user asks for current weather/temperature/mausam (put city name in target, or empty if unspecified).
                     - live_search: user asks for ANY current news, headlines, live sports/cricket scores, live prices (gold, crypto, stocks), recent events, current leaders/winners, URLs, or explicitly asks to search/check the internet (put concise web search query in target).
                     - save_memory: user asks JARVIS to remember a preference or personal fact (put short key in target and fact in detail).
                     - switch_language: user asks to speak/switch to Hindi, English, or Hinglish (put English, Hindi, or Hinglish in target).
-                    - open_game: user wants to play chess, connect4, tic tac toe, or cyber grid with JARVIS (put game name in target).
+                    - open_game: user wants to play chess, connect4, tic tac toe, cyber grid, reversi/othello, 2048, minesweeper, or memory matrix with JARVIS (put game name in target).
                     - stop_speaking: user says stop, stop speaking, quiet, chup, ruko.
                     - chat: general conversation, coding, reasoning, knowledge questions, greetings, or explanations that do not require real-time web lookup.
                     """.trimIndent()
@@ -251,22 +253,27 @@ class JarvisAiEngine {
             lower in setOf("stop", "stop speaking", "jarvis stop", "be quiet", "रुको", "चुप") ->
                 JarvisIntentDecision("stop_speaking", "", "")
 
-            lower in setOf("next reel", "next short", "next video", "scroll down", "agla reel", "agla short", "agla video") ->
-                JarvisIntentDecision("media_next", "", "")
-
-            lower in setOf("previous reel", "previous short", "prev reel", "scroll up", "pichla reel", "pichla video") ->
+            isPreviousMediaScrollCommand(lower) ->
                 JarvisIntentDecision("media_previous", "", "")
+
+            isNextMediaScrollCommand(lower) ->
+                JarvisIntentDecision("media_next", "", "")
 
             lower in setOf("pause", "pause video", "resume", "resume video", "play video", "roko video") ->
                 JarvisIntentDecision("media_pause_resume", "", "")
 
-            lower in setOf("like reel", "like short", "like this video", "like this reel") ->
+            lower in setOf("like reel", "like short", "like this video", "like this reel", "like video", "video like karo") ->
                 JarvisIntentDecision("media_like", "", "")
 
-            "instagram reel" in lower || lower == "open reels" || lower == "reels" ->
+            isTakePhotoCommand(lower) ->
+                JarvisIntentDecision("take_photo", if ("selfie" in lower || "front" in lower) "front" else "back", "")
+
+            ("instagram reel" in lower || lower == "open reels" || lower == "reels") &&
+                "scroll" !in lower && "swipe" !in lower && "next" !in lower ->
                 JarvisIntentDecision("open_instagram_reels", "", "")
 
-            "youtube short" in lower || lower == "open shorts" || lower == "shorts" ->
+            ("youtube short" in lower || lower == "open shorts" || lower == "shorts") &&
+                "scroll" !in lower && "swipe" !in lower && "next" !in lower ->
                 JarvisIntentDecision("open_youtube_shorts", "", "")
 
             lower in setOf("open camera", "launch camera", "camera", "camera kholo", "open the camera") ->
@@ -304,6 +311,18 @@ class JarvisAiEngine {
 
             lower == "play cyber grid" || lower == "open cyber grid" ->
                 JarvisIntentDecision("open_game", "cybergrid", "")
+
+            "reversi" in lower || "othello" in lower ->
+                JarvisIntentDecision("open_game", "reversi", "")
+
+            "2048" in lower ->
+                JarvisIntentDecision("open_game", "game2048", "")
+
+            "minesweeper" in lower || "mine sweeper" in lower ->
+                JarvisIntentDecision("open_game", "minesweeper", "")
+
+            "memory matrix" in lower || "memory game" in lower || lower == "play memory" ->
+                JarvisIntentDecision("open_game", "memory", "")
 
             Regex("^(?:open|launch|start)\\s+(.+)$").matches(lower) -> {
                 val target = trimmed.replaceFirst(Regex("^(?i)(open|launch|start)\\s+"), "").trim()
@@ -408,6 +427,45 @@ class JarvisAiEngine {
         )
         if (normalized in exactDateTimeQueries) return true
         return Regex("^(?:tell me |check |show )?(?:the )?(?:current )?(?:date|time|day|date and time)(?: right now| today)?$").matches(normalized)
+    }
+
+    private fun isNextMediaScrollCommand(lower: String): Boolean {
+        val exact = setOf(
+            "next reel", "next short", "next video", "scroll down", "swipe up", "scroll",
+            "scroll reel", "scroll reels", "reel scroll", "reels scroll",
+            "scroll yt", "yt scroll", "scroll youtube", "youtube scroll",
+            "scroll short", "scroll shorts", "shorts scroll",
+            "agla reel", "agla short", "agla video", "reel badlo", "short badlo", "video badlo",
+            "scroll reels down", "scroll youtube down", "youtube scroll karo", "reels scroll karo"
+        )
+        if (lower in exact) return true
+        val hasScrollVerb = "scroll" in lower || "swipe" in lower || "next" in lower || "agla" in lower
+        val hasTarget = "reel" in lower || "short" in lower || "youtube" in lower || "yt" in lower ||
+            "video" in lower || "feed" in lower || "down" in lower || "up" in lower
+        val isPrev = isPreviousMediaScrollCommand(lower)
+        return hasScrollVerb && hasTarget && !isPrev && "open " !in lower
+    }
+
+    private fun isPreviousMediaScrollCommand(lower: String): Boolean {
+        val exact = setOf(
+            "previous reel", "previous short", "prev reel", "prev short", "previous video",
+            "scroll up", "swipe down", "pichla reel", "pichla short", "pichla video", "upar scroll"
+        )
+        if (lower in exact) return true
+        return ("previous" in lower || "prev " in lower || "pichla" in lower || "scroll up" in lower || "swipe down" in lower) &&
+            ("reel" in lower || "short" in lower || "youtube" in lower || "yt" in lower || "video" in lower || "up" in lower || "down" in lower)
+    }
+
+    private fun isTakePhotoCommand(lower: String): Boolean {
+        if ("generate" in lower || "draw" in lower || "create" in lower || "ai image" in lower) return false
+        val triggers = listOf(
+            "click photo", "click a photo", "click my photo", "click picture", "click a picture",
+            "take photo", "take a photo", "take my photo", "take picture", "take a picture",
+            "capture photo", "capture a photo", "snap photo", "snap a photo",
+            "take selfie", "take a selfie", "click selfie", "click a selfie", "selfie",
+            "photo click", "photo khicho", "selfie lo", "photo le lo", "click one photo"
+        )
+        return triggers.any { it in lower }
     }
 
     fun streamChatReply(

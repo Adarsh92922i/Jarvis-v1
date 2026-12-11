@@ -27,6 +27,8 @@ import com.example.data.model.UiState
 import com.example.data.model.UserMemory
 import com.example.data.model.UserProfile
 import com.example.data.repository.JarvisFirestoreRepository
+import com.example.device.CapturedPhotoBus
+import com.example.device.CapturedPhotoEvent
 import com.example.device.DeviceActionController
 import com.example.device.DeviceActionResult
 import com.example.device.JarvisAccessibilityService
@@ -40,6 +42,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -51,6 +54,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 private const val TAG = "JarvisViewModel"
@@ -103,6 +107,9 @@ class JarvisViewModel(
 
     private val _overlayPermissionNeeded = MutableStateFlow(false)
     val overlayPermissionNeeded: StateFlow<Boolean> = _overlayPermissionNeeded.asStateFlow()
+
+    private val _cameraPermissionNeeded = MutableStateFlow(false)
+    val cameraPermissionNeeded: StateFlow<Boolean> = _cameraPermissionNeeded.asStateFlow()
 
     private val _pendingAttachments = MutableStateFlow<List<PendingAttachment>>(emptyList())
     val pendingAttachments: StateFlow<List<PendingAttachment>> = _pendingAttachments.asStateFlow()
@@ -270,6 +277,62 @@ class JarvisViewModel(
                 }
             }
         }
+        viewModelScope.launch {
+            CapturedPhotoBus.events.collect { photoEvent ->
+                when (photoEvent) {
+                    is CapturedPhotoEvent.Success -> {
+                        val profile = currentProfile()
+                        val convId = ensureActiveConversationId(profile.preferredLanguage)
+                        val bmp = withContext(Dispatchers.IO) {
+                            ImageStorageHelper.decodeScaledBitmap(context, photoEvent.uri)
+                        }
+                        val msgText = if (photoEvent.isSelfie) {
+                            "Selfie clicked and saved to Pictures/JARVIS."
+                        } else {
+                            "Photo clicked and saved to Pictures/JARVIS."
+                        }
+                        if (convId != null) {
+                            val msgId = repository.appendMessage(
+                                userId = currentUserId,
+                                conversationId = convId,
+                                message = ChatMessage(
+                                    userId = currentUserId,
+                                    conversationId = convId,
+                                    role = "model",
+                                    content = msgText,
+                                    messageType = "image_gen",
+                                    actionTag = "PHOTO_CAPTURED"
+                                ),
+                                languageMode = profile.preferredLanguage
+                            ).getOrNull()
+                            if (msgId != null && bmp != null) {
+                                val savedPath = withContext(Dispatchers.IO) {
+                                    ImageStorageHelper.saveBitmapToPrivateCache(context, msgId, bmp)
+                                }
+                                if (savedPath != null) recordLocalImagePath(msgId, savedPath)
+                            }
+                        }
+                        _statusBanner.value = msgText
+                        if (!JarvisVoiceService.isAppInForeground) {
+                            JarvisVoiceService.updateOverlay(
+                                context = context,
+                                status = "PHOTO SAVED",
+                                query = lastVoiceQuery.takeIf { it.isNotBlank() },
+                                reply = msgText,
+                                accentHex = "#00E676",
+                                autoCollapseMs = 4500L
+                            )
+                        }
+                        if (profile.voiceEnabled) {
+                            ttsManager.speak(msgText)
+                        }
+                    }
+                    is CapturedPhotoEvent.Failure -> {
+                        _statusBanner.value = photoEvent.reason
+                    }
+                }
+            }
+        }
     }
 
     override fun onCleared() {
@@ -299,6 +362,15 @@ class JarvisViewModel(
 
     fun dismissOverlayPrompt() {
         _overlayPermissionNeeded.value = false
+    }
+
+    fun dismissCameraPrompt() {
+        _cameraPermissionNeeded.value = false
+    }
+
+    fun onCameraPermissionGranted() {
+        _cameraPermissionNeeded.value = false
+        _statusBanner.value = "Camera optics ready! Say \"Click a photo\" or \"Take a selfie\" anytime."
     }
 
     fun canDrawOverlays(): Boolean =
@@ -502,6 +574,12 @@ class JarvisViewModel(
                         handleDeviceActionReply(convId, deviceController.openCamera(), profile)
                     }
 
+                    "take_photo" -> {
+                        val useFront = decision.target.equals("front", ignoreCase = true)
+                        val res = deviceController.takePhotoWithCamera(useFrontCamera = useFront)
+                        handleDeviceActionReply(convId, res, profile)
+                    }
+
                     "open_dialer" -> {
                         handleDeviceActionReply(convId, deviceController.openDialer(decision.target), profile)
                     }
@@ -511,19 +589,39 @@ class JarvisViewModel(
                     }
 
                     "media_next" -> {
-                        handleDeviceActionReply(convId, deviceController.performMediaGesture("next"), profile)
+                        if (!JarvisVoiceService.isAppInForeground) {
+                            JarvisVoiceService.collapseOverlayNow(context)
+                            delay(140L)
+                        }
+                        val res = deviceController.performMediaGesture("next")
+                        handleDeviceActionReply(convId, res, profile, suppressOverlayOnSuccess = !JarvisVoiceService.isAppInForeground)
                     }
 
                     "media_previous" -> {
-                        handleDeviceActionReply(convId, deviceController.performMediaGesture("previous"), profile)
+                        if (!JarvisVoiceService.isAppInForeground) {
+                            JarvisVoiceService.collapseOverlayNow(context)
+                            delay(140L)
+                        }
+                        val res = deviceController.performMediaGesture("previous")
+                        handleDeviceActionReply(convId, res, profile, suppressOverlayOnSuccess = !JarvisVoiceService.isAppInForeground)
                     }
 
                     "media_pause_resume" -> {
-                        handleDeviceActionReply(convId, deviceController.performMediaGesture("pause_resume"), profile)
+                        if (!JarvisVoiceService.isAppInForeground) {
+                            JarvisVoiceService.collapseOverlayNow(context)
+                            delay(140L)
+                        }
+                        val res = deviceController.performMediaGesture("pause_resume")
+                        handleDeviceActionReply(convId, res, profile, suppressOverlayOnSuccess = !JarvisVoiceService.isAppInForeground)
                     }
 
                     "media_like" -> {
-                        handleDeviceActionReply(convId, deviceController.performMediaGesture("like"), profile)
+                        if (!JarvisVoiceService.isAppInForeground) {
+                            JarvisVoiceService.collapseOverlayNow(context)
+                            delay(140L)
+                        }
+                        val res = deviceController.performMediaGesture("like")
+                        handleDeviceActionReply(convId, res, profile, suppressOverlayOnSuccess = !JarvisVoiceService.isAppInForeground)
                     }
 
                     "switch_language" -> {
@@ -554,11 +652,16 @@ class JarvisViewModel(
                     }
 
                     "open_game" -> {
+                        val t = decision.target.lowercase()
                         val game = when {
-                            "chess" in decision.target.lowercase() -> "chess"
-                            "connect" in decision.target.lowercase() -> "connect4"
-                            "tic" in decision.target.lowercase() -> "tictactoe"
-                            "cyber" in decision.target.lowercase() || "grid" in decision.target.lowercase() -> "cybergrid"
+                            "chess" in t -> "chess"
+                            "connect" in t -> "connect4"
+                            "tic" in t -> "tictactoe"
+                            "cyber" in t || "grid" in t -> "cybergrid"
+                            "reversi" in t || "othello" in t -> "reversi"
+                            "2048" in t -> "game2048"
+                            "mine" in t -> "minesweeper"
+                            "memory" in t -> "memory"
                             else -> "chess"
                         }
                         _selectedGameType.value = game
@@ -968,15 +1071,28 @@ class JarvisViewModel(
     private suspend fun handleDeviceActionReply(
         convId: String,
         result: DeviceActionResult,
-        profile: UserProfile
+        profile: UserProfile,
+        suppressOverlayOnSuccess: Boolean = false
     ) {
         _isThinking.value = false
         when (result) {
             is DeviceActionResult.Executed -> {
-                appendAssistantReply(convId, result.message, "action", result.actionTag, emptyList(), speak = profile.voiceEnabled)
+                appendAssistantReply(
+                    convId,
+                    result.message,
+                    "action",
+                    result.actionTag,
+                    emptyList(),
+                    speak = if (suppressOverlayOnSuccess) false else profile.voiceEnabled,
+                    suppressOverlayUpdate = suppressOverlayOnSuccess
+                )
             }
             is DeviceActionResult.NeedsPermission -> {
-                _accessibilityPromptNeeded.value = true
+                if (result.actionTag == "CAMERA_PERMISSION_REQUIRED") {
+                    _cameraPermissionNeeded.value = true
+                } else {
+                    _accessibilityPromptNeeded.value = true
+                }
                 appendAssistantReply(convId, result.message, "action", result.actionTag, emptyList(), speak = profile.voiceEnabled)
             }
             is DeviceActionResult.Unavailable -> {
@@ -991,7 +1107,8 @@ class JarvisViewModel(
         messageType: String,
         actionTag: String?,
         sources: List<String>,
-        speak: Boolean
+        speak: Boolean,
+        suppressOverlayUpdate: Boolean = false
     ) {
         repository.appendMessage(
             userId = currentUserId,
@@ -1006,16 +1123,21 @@ class JarvisViewModel(
                 sources = sources
             )
         )
-        lastOverlayReply = content
-        if (!JarvisVoiceService.isAppInForeground) {
-            JarvisVoiceService.updateOverlay(
-                context = context,
-                status = if (speak) "SPEAKING" else "DONE",
-                query = lastVoiceQuery.takeIf { it.isNotBlank() },
-                reply = content,
-                accentHex = "#00E676",
-                autoCollapseMs = if (speak) 0L else 6000L
-            )
+        if (suppressOverlayUpdate) {
+            lastOverlayReply = null
+            JarvisVoiceService.collapseOverlayNow(context)
+        } else {
+            lastOverlayReply = content
+            if (!JarvisVoiceService.isAppInForeground) {
+                JarvisVoiceService.updateOverlay(
+                    context = context,
+                    status = if (speak) "SPEAKING" else "DONE",
+                    query = lastVoiceQuery.takeIf { it.isNotBlank() },
+                    reply = content,
+                    accentHex = "#00E676",
+                    autoCollapseMs = if (speak) 0L else 6000L
+                )
+            }
         }
         if (speak) {
             ttsManager.speak(content)

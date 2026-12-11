@@ -124,7 +124,11 @@ fun GamesArenaScreen(
                 "chess" to "Chess",
                 "connect4" to "Connect 4",
                 "tictactoe" to "Tic-Tac-Toe",
-                "cybergrid" to "Cyber Grid"
+                "cybergrid" to "Cyber Grid",
+                "reversi" to "Reversi",
+                "game2048" to "2048",
+                "minesweeper" to "Minesweeper",
+                "memory" to "Memory"
             ).forEach { (id, label) ->
                 FilterChip(
                     selected = selectedGame == id,
@@ -184,6 +188,38 @@ fun GamesArenaScreen(
                     viewModel.ttsManager.speak(summary)
                 }
             )
+            "reversi" -> ReversiBoard(
+                difficulty = difficulty,
+                onSummaryChanged = { currentBoardSummary = it },
+                onMatchComplete = { outcome, moves, summary ->
+                    viewModel.recordGameOutcome("reversi", difficulty, outcome, moves, summary)
+                    viewModel.ttsManager.speak(summary)
+                }
+            )
+            "game2048" -> Game2048Board(
+                difficulty = difficulty,
+                onSummaryChanged = { currentBoardSummary = it },
+                onMatchComplete = { outcome, moves, summary ->
+                    viewModel.recordGameOutcome("2048", difficulty, outcome, moves, summary)
+                    viewModel.ttsManager.speak(summary)
+                }
+            )
+            "minesweeper" -> MinesweeperBoard(
+                difficulty = difficulty,
+                onSummaryChanged = { currentBoardSummary = it },
+                onMatchComplete = { outcome, moves, summary ->
+                    viewModel.recordGameOutcome("minesweeper", difficulty, outcome, moves, summary)
+                    viewModel.ttsManager.speak(summary)
+                }
+            )
+            "memory" -> MemoryMatrixBoard(
+                difficulty = difficulty,
+                onSummaryChanged = { currentBoardSummary = it },
+                onMatchComplete = { outcome, moves, summary ->
+                    viewModel.recordGameOutcome("memory", difficulty, outcome, moves, summary)
+                    viewModel.ttsManager.speak(summary)
+                }
+            )
             else -> CyberGridBoard(
                 difficulty = difficulty,
                 onSummaryChanged = { currentBoardSummary = it },
@@ -236,7 +272,7 @@ fun GamesArenaScreen(
                     Text("External Games & Anti-Cheat Integrity", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "JARVIS plays directly inside supported built-in game engines (Chess, Connect 4, Tic-Tac-Toe, Cyber Grid). For third-party racing, arcade, or online multiplayer games without official bot APIs, JARVIS will not automate prohibited inputs or bypass anti-cheat—instead, upload a screenshot in the Core tab for real-time Gemini Vision strategy coaching.",
+                        text = "JARVIS plays directly inside 8 built-in game engines (Chess, Connect 4, Tic-Tac-Toe, Cyber Grid, Reversi, 2048, Minesweeper, and Memory Matrix). For third-party racing, arcade, or online multiplayer games without official bot APIs, JARVIS will not bypass anti-cheat—upload a screenshot in the Core tab for real-time Gemini Vision coaching.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextSecondary
                     )

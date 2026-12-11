@@ -13,6 +13,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <!-- Least-privilege app discovery via Launcher intent & explicit app packages (no QUERY_ALL_PACKAGES) -->
     <queries>
@@ -58,6 +60,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".device.QuickCameraCaptureActivity"
+            android:exported="false"
+            android:theme="@style/Theme.Jarvis" />
 
         <!-- Foreground service for "Hey JARVIS" wake-word & continuous voice listening -->
         <service

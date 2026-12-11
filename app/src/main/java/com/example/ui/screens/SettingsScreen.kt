@@ -317,7 +317,7 @@ fun SettingsScreen(
                 }
 
                 Text(
-                    text = "Granting JARVIS Voice Automation in Android Accessibility Settings allows voice commands like \"Next Reel\", \"Previous Short\", \"Pause video\", and explicit \"Like Reel\" inside Instagram and YouTube.",
+                    text = "Granting JARVIS Voice Automation in Android Accessibility Settings allows voice commands like \"Scroll Reels\", \"Scroll YouTube\", \"Previous Short\", \"Pause video\", and \"Like Reel\".\nIf Accessibility is grayed out on Android 13+, tap App Info below → tap ⋮ (top-right) → Allow restricted settings.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary
                 )
@@ -331,6 +331,13 @@ fun SettingsScreen(
                         text = if (isAccessibilityConnected) "Manage Accessibility Permission" else "Enable JARVIS Accessibility",
                         fontWeight = FontWeight.Bold
                     )
+                }
+
+                OutlinedButton(
+                    onClick = { viewModel.deviceController.openAppDetailsSettings() },
+                    modifier = Modifier.fillMaxWidth().testTag("open_app_info_restricted_button")
+                ) {
+                    Text("App Info (Allow Restricted Settings)", color = CyanGlow)
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {

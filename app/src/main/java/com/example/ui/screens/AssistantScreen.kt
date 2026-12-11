@@ -161,6 +161,7 @@ fun AssistantScreen(
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
     val accessibilityPromptNeeded by viewModel.accessibilityPromptNeeded.collectAsStateWithLifecycle()
     val overlayPermissionNeeded by viewModel.overlayPermissionNeeded.collectAsStateWithLifecycle()
+    val cameraPermissionNeeded by viewModel.cameraPermissionNeeded.collectAsStateWithLifecycle()
     val attachments by viewModel.pendingAttachments.collectAsStateWithLifecycle()
     val localImagePaths by viewModel.localImagePaths.collectAsStateWithLifecycle()
 
@@ -231,6 +232,28 @@ fun AssistantScreen(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ ->
         viewModel.toggleWakeWordService(true)
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.onCameraPermissionGranted()
+        } else {
+            Toast.makeText(context, "Camera permission is needed to click photos hands-free.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    val cameraAttachPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            val uri = ImageStorageHelper.createCameraCaptureUri(context)
+            cameraCaptureUri = uri
+            cameraLauncher.launch(uri)
+        } else {
+            Toast.makeText(context, "Camera permission is required to capture an image.", Toast.LENGTH_LONG).show()
+        }
     }
 
     fun triggerVoiceCommand() {
@@ -515,6 +538,38 @@ fun AssistantScreen(
             }
         }
 
+        AnimatedVisibility(visible = cameraPermissionNeeded) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp),
+                shape = RoundedCornerShape(14.dp),
+                color = ElectricBlue.copy(alpha = 0.18f),
+                border = BorderStroke(1.dp, CyanGlow)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Allow Camera permission so JARVIS can click photos & selfies hands-free.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) },
+                        modifier = Modifier.testTag("grant_camera_permission_button")
+                    ) {
+                        Text("Allow", color = CyanGlow)
+                    }
+                    IconButton(onClick = { viewModel.dismissCameraPrompt() }, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Filled.Close, contentDescription = "Dismiss camera prompt", tint = TextSecondary)
+                    }
+                }
+            }
+        }
+
         AnimatedVisibility(visible = accessibilityPromptNeeded) {
             Surface(
                 modifier = Modifier
@@ -529,11 +584,14 @@ fun AssistantScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Enable JARVIS Voice Automation in Accessibility to scroll Reels & Shorts.",
+                        text = "Enable JARVIS Voice Automation in Accessibility to scroll Reels & YouTube.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextPrimary,
                         modifier = Modifier.weight(1f)
                     )
+                    TextButton(onClick = { viewModel.deviceController.openAppDetailsSettings() }) {
+                        Text("App Info", color = TextSecondary)
+                    }
                     TextButton(onClick = {
                         viewModel.dismissAccessibilityPrompt()
                         viewModel.deviceController.openAccessibilitySettings()
@@ -720,9 +778,15 @@ fun AssistantScreen(
                         leadingIcon = { Icon(Icons.Filled.CameraAlt, contentDescription = null, tint = CyanGlow) },
                         onClick = {
                             showMediaMenu = false
-                            val uri = ImageStorageHelper.createCameraCaptureUri(context)
-                            cameraCaptureUri = uri
-                            cameraLauncher.launch(uri)
+                            val hasCam = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                                PackageManager.PERMISSION_GRANTED
+                            if (hasCam) {
+                                val uri = ImageStorageHelper.createCameraCaptureUri(context)
+                                cameraCaptureUri = uri
+                                cameraLauncher.launch(uri)
+                            } else {
+                                cameraAttachPermissionLauncher.launch(Manifest.permission.CAMERA)
+                            }
                         }
                     )
                     DropdownMenuItem(

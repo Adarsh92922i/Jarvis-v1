@@ -193,6 +193,10 @@ class JarvisVoiceService : Service() {
                     }
                 }
             }
+            ACTION_COLLAPSE_OVERLAY -> {
+                mainHandler.removeCallbacks(autoCollapseRunnable)
+                refreshOverlayIdleState()
+            }
         }
         return START_STICKY
     }
@@ -601,16 +605,28 @@ class JarvisVoiceService : Service() {
         }
         val lower = commandText.lowercase()
         val controller = fallbackDeviceController
+        val isMediaScrollNext = ("scroll" in lower || "swipe" in lower || "next" in lower || "agla" in lower) &&
+            ("reel" in lower || "short" in lower || "youtube" in lower || "yt" in lower ||
+                "video" in lower || "down" in lower || "up" in lower) &&
+            "scroll up" !in lower && "swipe down" !in lower && "prev" !in lower && "pichla" !in lower
+        val isMediaScrollPrev = "previous reel" in lower || "previous short" in lower || "prev reel" in lower ||
+            "scroll up" in lower || "swipe down" in lower || "pichla" in lower
+        val isTakePhoto = "click photo" in lower || "click a photo" in lower || "take photo" in lower ||
+            "take a photo" in lower || "take picture" in lower || "selfie" in lower ||
+            "photo click" in lower || "photo khicho" in lower
+
+        if (isMediaScrollNext || isMediaScrollPrev || "pause" in lower || "resume" in lower || "like" in lower) {
+            mainHandler.removeCallbacks(autoCollapseRunnable)
+            refreshOverlayIdleState()
+        }
+
         val quickResult: DeviceActionResult? = when {
             controller == null -> null
-            "next reel" in lower || "next short" in lower || "scroll down" in lower || "next video" in lower ->
-                controller.performMediaGesture("next")
-            "previous reel" in lower || "previous short" in lower || "scroll up" in lower ->
-                controller.performMediaGesture("previous")
-            "pause" in lower || "resume" in lower ->
-                controller.performMediaGesture("pause_resume")
-            "like" in lower ->
-                controller.performMediaGesture("like")
+            isMediaScrollPrev -> controller.performMediaGesture("previous")
+            isMediaScrollNext -> controller.performMediaGesture("next")
+            "pause" in lower || "resume" in lower -> controller.performMediaGesture("pause_resume")
+            "like" in lower -> controller.performMediaGesture("like")
+            isTakePhoto -> controller.takePhotoWithCamera(useFrontCamera = "selfie" in lower || "front" in lower)
             "open camera" in lower -> controller.openCamera()
             "open instagram" in lower -> controller.openAppByName("instagram")
             "open youtube" in lower -> controller.openAppByName("youtube")
@@ -624,12 +640,14 @@ class JarvisVoiceService : Service() {
                 is DeviceActionResult.NeedsPermission -> quickResult.message
                 is DeviceActionResult.Unavailable -> quickResult.message
             }
-            if (!isAppInForeground) {
+            val isScrollExecuted = quickResult is DeviceActionResult.Executed &&
+                (isMediaScrollNext || isMediaScrollPrev)
+            if (!isAppInForeground && !isScrollExecuted) {
                 overlayManager?.showExpandedCard(
-                    status = "DONE",
+                    status = if (quickResult is DeviceActionResult.Executed) "DONE" else "ACTION NEEDED",
                     query = commandText,
                     reply = replyMsg,
-                    accentHex = "#00E676"
+                    accentHex = if (quickResult is DeviceActionResult.Executed) "#00E676" else "#FFAB00"
                 )
                 scheduleOverlayCollapse(4500L)
             }
@@ -758,6 +776,7 @@ class JarvisVoiceService : Service() {
         const val ACTION_STOP_SERVICE = "com.example.voice.STOP_SERVICE"
         const val ACTION_UPDATE_FOREGROUND_STATE = "com.example.voice.UPDATE_FOREGROUND_STATE"
         const val ACTION_UPDATE_OVERLAY = "com.example.voice.UPDATE_OVERLAY"
+        const val ACTION_COLLAPSE_OVERLAY = "com.example.voice.COLLAPSE_OVERLAY"
 
         const val EXTRA_LANGUAGE_TAG = "extra_language_tag"
         const val EXTRA_IN_FOREGROUND = "extra_in_foreground"
@@ -855,6 +874,15 @@ class JarvisVoiceService : Service() {
                     if (reply != null) putExtra(EXTRA_OVERLAY_REPLY, reply)
                     putExtra(EXTRA_OVERLAY_ACCENT, accentHex)
                     putExtra(EXTRA_OVERLAY_AUTOCOLLAPSE_MS, autoCollapseMs)
+                })
+            }
+        }
+
+        fun collapseOverlayNow(context: Context) {
+            if (_listeningMode.value == VoiceListeningMode.OFF && !keepWakeWordActive) return
+            runCatching {
+                context.startService(Intent(context, JarvisVoiceService::class.java).apply {
+                    action = ACTION_COLLAPSE_OVERLAY
                 })
             }
         }
