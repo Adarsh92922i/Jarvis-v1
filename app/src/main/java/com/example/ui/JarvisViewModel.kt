@@ -93,8 +93,11 @@ class JarvisViewModel(
     val deviceController = DeviceActionController(context)
     val ttsManager = JarvisTtsManager(context)
 
-    private val _selectedTab = MutableStateFlow(JarvisTab.ASSISTANT)
+    private val _selectedTab = MutableStateFlow(JarvisTab.HOME)
     val selectedTab: StateFlow<JarvisTab> = _selectedTab.asStateFlow()
+
+    private val _toolsOpenGames = MutableStateFlow(false)
+    val toolsOpenGames: StateFlow<Boolean> = _toolsOpenGames.asStateFlow()
 
     private val _selectedGameType = MutableStateFlow("chess")
     val selectedGameType: StateFlow<String> = _selectedGameType.asStateFlow()
@@ -383,7 +386,15 @@ class JarvisViewModel(
     }
 
     fun selectTab(tab: JarvisTab) {
+        if (tab != JarvisTab.TOOLS) {
+            _toolsOpenGames.value = false
+        }
         _selectedTab.value = tab
+    }
+
+    fun setToolsOpenGames(open: Boolean) {
+        _toolsOpenGames.value = open
+        if (open) _selectedTab.value = JarvisTab.TOOLS
     }
 
     fun selectGame(gameType: String) {
@@ -462,7 +473,7 @@ class JarvisViewModel(
             val res = repository.createConversation(currentUserId, "New Session", lang)
             res.onSuccess { newId ->
                 _activeConversationId.value = newId
-                _selectedTab.value = JarvisTab.ASSISTANT
+                _selectedTab.value = JarvisTab.HOME
             }.onFailure { err ->
                 _errorBanner.value = err.localizedMessage ?: "Failed to create conversation."
             }
@@ -472,7 +483,7 @@ class JarvisViewModel(
     fun selectConversation(conversationId: String) {
         cancelActiveGeneration()
         _activeConversationId.value = conversationId
-        _selectedTab.value = JarvisTab.ASSISTANT
+        _selectedTab.value = JarvisTab.CHAT
     }
 
     fun deleteConversation(conversationId: String) {
@@ -726,6 +737,9 @@ class JarvisViewModel(
         _errorBanner.value = null
         stopSpeaking()
         activeInferenceJob?.cancel()
+        if (_selectedTab.value == JarvisTab.HOME || _selectedTab.value == JarvisTab.TOOLS || _selectedTab.value == JarvisTab.HISTORY) {
+            _selectedTab.value = JarvisTab.CHAT
+        }
 
         activeInferenceJob = viewModelScope.launch {
             val profile = currentProfile()
@@ -948,7 +962,8 @@ class JarvisViewModel(
                             else -> "chess"
                         }
                         _selectedGameType.value = game
-                        _selectedTab.value = JarvisTab.ARENA
+                        _toolsOpenGames.value = true
+                        _selectedTab.value = JarvisTab.TOOLS
                         _isThinking.value = false
                         appendAssistantReply(
                             convId,
@@ -1231,6 +1246,9 @@ class JarvisViewModel(
         if (cleanPrompt.isBlank()) return
         _errorBanner.value = null
         stopSpeaking()
+        if (_selectedTab.value == JarvisTab.HOME || _selectedTab.value == JarvisTab.TOOLS) {
+            _selectedTab.value = JarvisTab.CHAT
+        }
 
         viewModelScope.launch {
             val profile = currentProfile()

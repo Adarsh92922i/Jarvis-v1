@@ -8,6 +8,10 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -16,33 +20,37 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.ChatBubble
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.SportsEsports
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
@@ -55,9 +63,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -73,10 +84,11 @@ import com.example.ui.components.JarvisAtmosphericBackground
 import com.example.ui.components.JarvisCanvasSheet
 import com.example.ui.screens.AssistantScreen
 import com.example.ui.screens.ConversationDrawerContent
-import com.example.ui.screens.GamesArenaScreen
+import com.example.ui.screens.HistoryMemoryScreen
+import com.example.ui.screens.JarvisHomeScreen
 import com.example.ui.screens.JarvisLiveScreen
-import com.example.ui.screens.MemoryScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.ToolsHubScreen
 import com.example.ui.theme.CyanGlow
 import com.example.ui.theme.DeepNavy
 import com.example.ui.theme.ElectricBlue
@@ -277,9 +289,9 @@ private fun JarvisMainShell(viewModel: JarvisViewModel) {
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
 
-    if (selectedTab != JarvisTab.ASSISTANT) {
+    if (selectedTab != JarvisTab.HOME) {
         BackHandler {
-            viewModel.selectTab(JarvisTab.ASSISTANT)
+            viewModel.selectTab(JarvisTab.HOME)
         }
     }
 
@@ -314,36 +326,11 @@ private fun JarvisMainShell(viewModel: JarvisViewModel) {
                     containerColor = Color.Transparent,
                     contentWindowInsets = WindowInsets.safeDrawing,
                     bottomBar = {
-                        // Latest Gemini clean look: full-height chat on Assistant; show compact bar inside extra modules
-                        if (!useNavigationRail && selectedTab != JarvisTab.ASSISTANT) {
-                            NavigationBar(
-                                containerColor = Color(0xEE060A17),
-                                contentColor = TextPrimary,
-                                windowInsets = WindowInsets.navigationBars
-                            ) {
-                                JarvisTab.entries.forEach { tab ->
-                                    val selected = selectedTab == tab
-                                    NavigationBarItem(
-                                        selected = selected,
-                                        onClick = { viewModel.selectTab(tab) },
-                                        icon = {
-                                            Icon(
-                                                imageVector = tabIcon(tab, selected),
-                                                contentDescription = tab.title
-                                            )
-                                        },
-                                        label = { Text(tab.title, style = MaterialTheme.typography.labelSmall) },
-                                        colors = NavigationBarItemDefaults.colors(
-                                            selectedIconColor = CyanGlow,
-                                            selectedTextColor = CyanGlow,
-                                            indicatorColor = ElectricBlue.copy(alpha = 0.25f),
-                                            unselectedIconColor = TextSecondary,
-                                            unselectedTextColor = TextSecondary
-                                        ),
-                                        modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}")
-                                    )
-                                }
-                            }
+                        if (!useNavigationRail) {
+                            JarvisFuturisticBottomBar(
+                                selectedTab = selectedTab,
+                                onSelectTab = { viewModel.selectTab(it) }
+                            )
                         }
                     }
                 ) { innerPadding ->
@@ -383,16 +370,21 @@ private fun JarvisMainShell(viewModel: JarvisViewModel) {
                         }
 
                         when (selectedTab) {
-                            JarvisTab.ASSISTANT -> AssistantScreen(
+                            JarvisTab.HOME -> JarvisHomeScreen(
                                 viewModel = viewModel,
                                 onOpenHistoryDrawer = { scope.launch { drawerState.open() } },
                                 modifier = Modifier.weight(1f)
                             )
-                            JarvisTab.ARENA -> GamesArenaScreen(
+                            JarvisTab.CHAT -> AssistantScreen(
+                                viewModel = viewModel,
+                                onOpenHistoryDrawer = { scope.launch { drawerState.open() } },
+                                modifier = Modifier.weight(1f)
+                            )
+                            JarvisTab.TOOLS -> ToolsHubScreen(
                                 viewModel = viewModel,
                                 modifier = Modifier.weight(1f)
                             )
-                            JarvisTab.MEMORY -> MemoryScreen(
+                            JarvisTab.HISTORY -> HistoryMemoryScreen(
                                 viewModel = viewModel,
                                 modifier = Modifier.weight(1f)
                             )
@@ -427,9 +419,81 @@ private fun JarvisMainShell(viewModel: JarvisViewModel) {
     }
 }
 
+@Composable
+private fun JarvisFuturisticBottomBar(
+    selectedTab: JarvisTab,
+    onSelectTab: (JarvisTab) -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+        color = Color(0xEB040813),
+        border = BorderStroke(
+            width = 1.dp,
+            brush = Brush.horizontalGradient(
+                listOf(
+                    ElectricBlue.copy(alpha = 0.35f),
+                    CyanGlow.copy(alpha = 0.72f),
+                    ElectricBlue.copy(alpha = 0.35f)
+                )
+            )
+        ),
+        tonalElevation = 10.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceAround,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            JarvisTab.entries.forEach { tab ->
+                val selected = selectedTab == tab
+                val tint = if (selected) CyanGlow else TextSecondary
+                val interaction = remember { MutableInteractionSource() }
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(
+                            interactionSource = interaction,
+                            indication = null,
+                            onClick = { onSelectTab(tab) }
+                        )
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .testTag("nav_tab_${tab.name.lowercase()}")
+                ) {
+                    Icon(
+                        imageVector = tabIcon(tab, selected),
+                        contentDescription = tab.title,
+                        tint = tint,
+                        modifier = Modifier.size(23.dp)
+                    )
+                    Text(
+                        text = tab.title,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = tint
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(26.dp)
+                            .height(2.5.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(if (selected) CyanGlow else Color.Transparent)
+                    )
+                }
+            }
+        }
+    }
+}
+
 private fun tabIcon(tab: JarvisTab, selected: Boolean) = when (tab) {
-    JarvisTab.ASSISTANT -> if (selected) Icons.Filled.AutoAwesome else Icons.Outlined.AutoAwesome
-    JarvisTab.ARENA -> if (selected) Icons.Filled.SportsEsports else Icons.Outlined.SportsEsports
-    JarvisTab.MEMORY -> if (selected) Icons.Filled.Memory else Icons.Outlined.Memory
+    JarvisTab.HOME -> if (selected) Icons.Filled.Home else Icons.Outlined.Home
+    JarvisTab.CHAT -> if (selected) Icons.Filled.ChatBubble else Icons.Outlined.ChatBubbleOutline
+    JarvisTab.TOOLS -> if (selected) Icons.Filled.AutoAwesome else Icons.Outlined.AutoAwesome
+    JarvisTab.HISTORY -> if (selected) Icons.Filled.History else Icons.Outlined.History
     JarvisTab.SETTINGS -> if (selected) Icons.Filled.Settings else Icons.Outlined.Settings
 }

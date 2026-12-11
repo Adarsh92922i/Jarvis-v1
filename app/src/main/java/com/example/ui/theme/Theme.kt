@@ -5,6 +5,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
 private val JarvisDarkColorScheme = darkColorScheme(
@@ -18,7 +19,7 @@ private val JarvisDarkColorScheme = darkColorScheme(
     onSecondaryContainer = CyanMuted,
     tertiary = VioletAura,
     onTertiary = TextPrimary,
-    tertiaryContainer = ColorTokens.VioletContainer,
+    tertiaryContainer = ColorTokens.SapphireContainer,
     onTertiaryContainer = VioletSoft,
     background = ObsidianBlack,
     onBackground = TextPrimary,
@@ -33,13 +34,13 @@ private val JarvisDarkColorScheme = darkColorScheme(
 )
 
 private object ColorTokens {
-    val VioletContainer = androidx.compose.ui.graphics.Color(0xFF281A5C)
+    val SapphireContainer = Color(0xFF102552)
 }
 
 val JarvisShapes = Shapes(
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(18.dp),
-    large = RoundedCornerShape(24.dp),
+    small = RoundedCornerShape(14.dp),
+    medium = RoundedCornerShape(20.dp),
+    large = RoundedCornerShape(26.dp),
     extraLarge = RoundedCornerShape(32.dp)
 )
 

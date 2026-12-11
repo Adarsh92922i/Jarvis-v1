@@ -15,10 +15,11 @@ enum class OrbState(val label: String, val telemetryCode: String) {
 }
 
 enum class JarvisTab(val title: String) {
-    ASSISTANT("Core"),
-    ARENA("Arena"),
-    MEMORY("Memory"),
-    SETTINGS("Systems")
+    HOME("Home"),
+    CHAT("Chat"),
+    TOOLS("Tools"),
+    HISTORY("History"),
+    SETTINGS("Settings")
 }
 
 enum class LanguageMode(val displayName: String, val localeTag: String) {

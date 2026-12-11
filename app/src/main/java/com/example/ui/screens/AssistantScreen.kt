@@ -66,6 +66,9 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.ChatBubble
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -775,7 +778,7 @@ fun AssistantScreen(
                     onOpenImageStudio = { showImageStudio = true },
                     onEnableDeepResearch = { viewModel.setActiveToolMode(AiToolMode.DEEP_RESEARCH) },
                     onEnableCanvas = { viewModel.setActiveToolMode(AiToolMode.CANVAS) },
-                    onOpenGames = { viewModel.selectTab(JarvisTab.ARENA) },
+                    onOpenGames = { viewModel.setToolsOpenGames(true) },
                     onQuickPrompt = { prompt -> viewModel.sendMessage(prompt) }
                 )
             } else {
@@ -1248,18 +1251,18 @@ private fun EmptyAssistantWelcome(
         }
         Spacer(modifier = Modifier.height(14.dp))
         Text(
-            text = "Hello, $userName",
+            text = "Hello, ${userName.trim().substringBefore(' ').ifBlank { "Sir" }} ✦",
             style = MaterialTheme.typography.headlineMedium.copy(
-                fontWeight = FontWeight.Bold,
+                fontWeight = FontWeight.SemiBold,
                 brush = Brush.horizontalGradient(
-                    listOf(CyanGlow, ElectricBlue, VioletAura)
+                    listOf(TextPrimary, CyanGlow, ElectricBlue)
                 )
             ),
             textAlign = TextAlign.Center
         )
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-            text = "Where should we start?",
+            text = "How can I help you today?",
             style = MaterialTheme.typography.titleMedium,
             color = TextSecondary,
             textAlign = TextAlign.Center
@@ -1549,7 +1552,7 @@ private fun ChatMessageBubble(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ImageStudioSheet(
+fun ImageStudioSheet(
     isGenerating: Boolean,
     onDismiss: () -> Unit,
     onGenerate: (String, ImageArtStyle, Boolean) -> Unit
@@ -1621,7 +1624,7 @@ private fun ImageStudioSheet(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun VideoStudioSheet(
+fun VideoStudioSheet(
     onDismiss: () -> Unit,
     onGenerateKeyframe: (String) -> Unit
 ) {
@@ -1717,9 +1720,10 @@ fun ConversationDrawerContent(
 
             data class DrawerModule(val tab: JarvisTab, val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector)
             val modules = listOf(
-                DrawerModule(JarvisTab.ASSISTANT, "Assistant Chat", Icons.Filled.AutoAwesome),
-                DrawerModule(JarvisTab.ARENA, "Tactical Arena (8 Games)", Icons.Filled.SportsEsports),
-                DrawerModule(JarvisTab.MEMORY, "Personal Memory Vault", Icons.Filled.Memory),
+                DrawerModule(JarvisTab.HOME, "Home Hub", Icons.Filled.Home),
+                DrawerModule(JarvisTab.CHAT, "Active Chat", Icons.Filled.ChatBubble),
+                DrawerModule(JarvisTab.TOOLS, "AI Tools & 8 Games", Icons.Filled.AutoAwesome),
+                DrawerModule(JarvisTab.HISTORY, "History & Memory", Icons.Filled.History),
                 DrawerModule(JarvisTab.SETTINGS, "Voice, Reels & Settings", Icons.Filled.Settings)
             )
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
