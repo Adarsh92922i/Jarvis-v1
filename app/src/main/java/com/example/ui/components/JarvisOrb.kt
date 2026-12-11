@@ -51,6 +51,14 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
+private val HoloMint = Color(0xFF00FFA3)
+private val HoloMagenta = Color(0xFFFF4DCA)
+
+/**
+ * Transparent, multi-spectral holographic digital AI orb.
+ * Replaces solid sphere fills with translucent glass shells, counter-rotating 3D orbital rings,
+ * digital HUD ticks, harmonic energy waves, and a hollow crystalline 4-point AI core.
+ */
 @Composable
 fun JarvisOrb(
     orbState: OrbState,
@@ -60,13 +68,13 @@ fun JarvisOrb(
     modifier: Modifier = Modifier,
     orbSize: Dp = 188.dp
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "jarvis_orb_transition")
+    val infiniteTransition = rememberInfiniteTransition(label = "jarvis_digital_orb")
 
     val slowRotation by infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 16000, easing = LinearEasing),
+            animation = tween(durationMillis = 14000, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "slow_rotation"
@@ -76,7 +84,7 @@ fun JarvisOrb(
         initialValue = 360f,
         targetValue = 0f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 4200, easing = LinearEasing),
+            animation = tween(durationMillis = 5200, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "fast_rotation"
@@ -86,7 +94,7 @@ fun JarvisOrb(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 2400, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "breath_phase"
@@ -94,13 +102,13 @@ fun JarvisOrb(
 
     val reactiveLevel by animateFloatAsState(
         targetValue = when (orbState) {
-            OrbState.LISTENING -> audioLevel.coerceIn(0.15f, 1f)
-            OrbState.SPEAKING -> speakingEnergy.coerceIn(0.2f, 1f)
-            OrbState.THINKING -> 0.55f + 0.25f * breathPhase
-            OrbState.ERROR -> 0.65f * breathPhase
-            OrbState.IDLE -> 0.15f + 0.15f * breathPhase
+            OrbState.LISTENING -> audioLevel.coerceIn(0.2f, 1f)
+            OrbState.SPEAKING -> speakingEnergy.coerceIn(0.25f, 1f)
+            OrbState.THINKING -> 0.58f + 0.25f * breathPhase
+            OrbState.ERROR -> 0.45f * breathPhase
+            OrbState.IDLE -> 0.16f + 0.14f * breathPhase
         },
-        animationSpec = spring(stiffness = 280f, dampingRatio = 0.7f),
+        animationSpec = spring(stiffness = 280f, dampingRatio = 0.72f),
         label = "reactive_level"
     )
 
@@ -109,40 +117,68 @@ fun JarvisOrb(
             OrbState.IDLE -> CyanGlow
             OrbState.LISTENING -> Color(0xFF00F5FF)
             OrbState.THINKING -> ElectricBlue
-            OrbState.SPEAKING -> CyanGlow
+            OrbState.SPEAKING -> HoloMint
             OrbState.ERROR -> AlertCrimson
         },
-        animationSpec = tween(300),
+        animationSpec = tween(320),
         label = "orb_primary_color"
     )
 
     val secondaryColor by animateColorAsState(
         targetValue = when (orbState) {
-            OrbState.IDLE -> ElectricBlue
-            OrbState.LISTENING -> ElectricBlue
+            OrbState.IDLE -> VioletAura
+            OrbState.LISTENING -> HoloMagenta
             OrbState.THINKING -> VioletAura
-            OrbState.SPEAKING -> VioletAura
+            OrbState.SPEAKING -> CyanGlow
             OrbState.ERROR -> WarningAmber
         },
-        animationSpec = tween(300),
+        animationSpec = tween(320),
         label = "orb_secondary_color"
     )
 
+    val tertiaryColor by animateColorAsState(
+        targetValue = when (orbState) {
+            OrbState.IDLE -> ElectricBlue
+            OrbState.LISTENING -> HoloMint
+            OrbState.THINKING -> HoloMagenta
+            OrbState.SPEAKING -> VioletAura
+            OrbState.ERROR -> VioletAura
+        },
+        animationSpec = tween(320),
+        label = "orb_tertiary_color"
+    )
+
     val interactionSource = remember { MutableInteractionSource() }
-    val sweepBrush = remember(primaryColor, secondaryColor) {
-        Brush.sweepGradient(listOf(primaryColor, secondaryColor, primaryColor))
+    val spectrumBrush = remember(primaryColor, secondaryColor, tertiaryColor) {
+        Brush.sweepGradient(
+            listOf(
+                primaryColor,
+                tertiaryColor,
+                secondaryColor,
+                HoloMagenta.copy(alpha = 0.85f),
+                primaryColor
+            )
+        )
     }
-    val waveBrush = remember(primaryColor, secondaryColor) {
-        Brush.linearGradient(listOf(primaryColor, secondaryColor))
+    val innerRibbonBrush = remember(primaryColor, secondaryColor) {
+        Brush.linearGradient(
+            listOf(
+                primaryColor.copy(alpha = 0.85f),
+                tertiaryColor.copy(alpha = 0.7f),
+                secondaryColor.copy(alpha = 0.85f)
+            )
+        )
     }
-    val wavePath = remember { Path() }
+    val wavePathA = remember { Path() }
+    val wavePathB = remember { Path() }
+    val starPath = remember { Path() }
 
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .size(orbSize)
             .clip(CircleShape)
-            .semantics { contentDescription = "JARVIS Orb - ${orbState.label}" }
+            .semantics { contentDescription = "JARVIS Digital Orb - ${orbState.label}" }
             .clickable(
                 interactionSource = interactionSource,
                 indication = ripple(bounded = false, color = primaryColor),
@@ -156,15 +192,15 @@ fun JarvisOrb(
             val cx = w / 2f
             val cy = h / 2f
             val minDim = minOf(w, h)
-            val baseRadius = minDim * 0.34f
+            val shellRadius = minDim * 0.38f
 
-            // 1. Outer atmospheric aura
-            val auraRadius = minDim * (0.44f + 0.05f * reactiveLevel)
+            // 1. Soft translucent exterior halo (no opaque core)
+            val auraRadius = minDim * (0.48f + 0.03f * reactiveLevel)
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        primaryColor.copy(alpha = 0.32f + 0.18f * reactiveLevel),
-                        secondaryColor.copy(alpha = 0.14f),
+                        primaryColor.copy(alpha = 0.14f + 0.10f * reactiveLevel),
+                        secondaryColor.copy(alpha = 0.08f),
                         Color.Transparent
                     ),
                     center = Offset(cx, cy),
@@ -174,107 +210,199 @@ fun JarvisOrb(
                 center = Offset(cx, cy)
             )
 
-            // 2. Listening sonar rings or Speaking harmonic wave
-            if (orbState == OrbState.LISTENING || orbState == OrbState.SPEAKING) {
-                val ringRadius = baseRadius * (1.12f + 0.24f * reactiveLevel)
-                drawCircle(
-                    color = primaryColor.copy(alpha = 0.45f * (1f - reactiveLevel * 0.3f)),
-                    radius = ringRadius,
-                    center = Offset(cx, cy),
-                    style = Stroke(width = minDim * 0.012f)
-                )
-            }
-
-            // 3. Rotating outer segmented holographic arc ring
-            val outerRingRadius = baseRadius * 1.18f
-            val outerTopLeft = Offset(cx - outerRingRadius, cy - outerRingRadius)
-            val outerSize = Size(outerRingRadius * 2f, outerRingRadius * 2f)
-            val outerAngle = if (orbState == OrbState.THINKING) fastRotation * 1.8f else slowRotation
-
-            rotate(degrees = outerAngle, pivot = Offset(cx, cy)) {
-                val segments = if (orbState == OrbState.ERROR) 6 else 4
-                val sweep = if (orbState == OrbState.ERROR) 34f else 62f
-                val step = 360f / segments
-                for (i in 0 until segments) {
-                    drawArc(
-                        brush = sweepBrush,
-                        startAngle = i * step,
-                        sweepAngle = sweep,
-                        useCenter = false,
-                        topLeft = outerTopLeft,
-                        size = outerSize,
-                        style = Stroke(width = minDim * 0.016f, cap = StrokeCap.Round)
-                    )
-                }
-            }
-
-            // 4. Counter-rotating inner telemetry ring
-            val innerRingRadius = baseRadius * 0.96f
-            val innerTopLeft = Offset(cx - innerRingRadius, cy - innerRingRadius)
-            val innerSize = Size(innerRingRadius * 2f, innerRingRadius * 2f)
-            val innerAngle = if (orbState == OrbState.THINKING) -fastRotation * 2.4f else -slowRotation * 1.4f
-
-            rotate(degrees = innerAngle, pivot = Offset(cx, cy)) {
-                for (i in 0 until 12) {
-                    val isAccent = i % 3 == 0
-                    drawArc(
-                        color = if (isAccent) primaryColor.copy(alpha = 0.85f) else secondaryColor.copy(alpha = 0.35f),
-                        startAngle = i * 30f,
-                        sweepAngle = if (isAccent) 18f else 10f,
-                        useCenter = false,
-                        topLeft = innerTopLeft,
-                        size = innerSize,
-                        style = Stroke(width = minDim * (if (isAccent) 0.018f else 0.008f), cap = StrokeCap.Round)
-                    )
-                }
-            }
-
-            // 5. Sound-reactive harmonic wave contour around the core when Speaking or Listening
-            if (orbState == OrbState.SPEAKING || orbState == OrbState.LISTENING) {
-                val points = 48
-                wavePath.reset()
-                val amp = baseRadius * 0.14f * reactiveLevel
-                val phaseOffset = (slowRotation * PI / 180.0) * 3.0
-                for (i in 0..points) {
-                    val angle = (i.toDouble() / points) * 2.0 * PI
-                    val wave = sin(angle * 6.0 + phaseOffset) * cos(angle * 3.0 - phaseOffset)
-                    val r = baseRadius * 0.78f + (amp * wave).toFloat()
-                    val px = cx + (r * cos(angle)).toFloat()
-                    val py = cy + (r * sin(angle)).toFloat()
-                    if (i == 0) wavePath.moveTo(px, py) else wavePath.lineTo(px, py)
-                }
-                wavePath.close()
-                drawPath(
-                    path = wavePath,
-                    brush = waveBrush,
-                    style = Stroke(width = minDim * 0.015f)
-                )
-            }
-
-            // 6. Luminous Core Sphere
-            val coreRadius = baseRadius * (0.64f + 0.08f * reactiveLevel)
+            // 2. Transparent crystal glass shell interior (lets background shine right through)
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        Color.White.copy(alpha = 0.92f),
-                        primaryColor.copy(alpha = 0.95f),
-                        secondaryColor.copy(alpha = 0.72f),
-                        primaryColor.copy(alpha = 0.18f)
+                        Color.Transparent,
+                        tertiaryColor.copy(alpha = 0.05f),
+                        primaryColor.copy(alpha = 0.16f + 0.08f * reactiveLevel),
+                        secondaryColor.copy(alpha = 0.24f)
                     ),
-                    center = Offset(cx - coreRadius * 0.16f, cy - coreRadius * 0.16f),
-                    radius = coreRadius * 1.15f
+                    center = Offset(cx, cy),
+                    radius = shellRadius
                 ),
-                radius = coreRadius,
+                radius = shellRadius,
                 center = Offset(cx, cy)
             )
 
-            // 7. Arc-reactor core pupil highlight
-            drawCircle(
-                color = Color.White.copy(alpha = 0.55f + 0.25f * breathPhase),
-                radius = coreRadius * 0.24f,
-                center = Offset(cx, cy),
-                style = Stroke(width = minDim * 0.01f)
+            // Specular glass highlight arc on top-left rim
+            drawArc(
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.55f),
+                        primaryColor.copy(alpha = 0.22f),
+                        Color.Transparent
+                    ),
+                    start = Offset(cx - shellRadius, cy - shellRadius),
+                    end = Offset(cx + shellRadius * 0.2f, cy)
+                ),
+                startAngle = 200f,
+                sweepAngle = 82f,
+                useCenter = false,
+                topLeft = Offset(cx - shellRadius * 0.92f, cy - shellRadius * 0.92f),
+                size = Size(shellRadius * 1.84f, shellRadius * 1.84f),
+                style = Stroke(width = minDim * 0.012f, cap = StrokeCap.Round)
             )
+
+            // 3. Multi-color iridescent outer rim
+            drawCircle(
+                brush = spectrumBrush,
+                radius = shellRadius,
+                center = Offset(cx, cy),
+                style = Stroke(width = minDim * 0.014f)
+            )
+
+            // 4. Outer segmented digital HUD ring (counter-rotating)
+            val hudRadius = shellRadius * 1.15f
+            val hudTopLeft = Offset(cx - hudRadius, cy - hudRadius)
+            val hudSize = Size(hudRadius * 2f, hudRadius * 2f)
+            val hudAngle = if (orbState == OrbState.THINKING) fastRotation * 1.6f else slowRotation
+            rotate(degrees = hudAngle, pivot = Offset(cx, cy)) {
+                val ticks = 24
+                for (i in 0 until ticks) {
+                    val major = i % 4 == 0
+                    val sweep = if (major) 9f else 2.5f
+                    drawArc(
+                        color = if (major) primaryColor.copy(alpha = 0.75f) else secondaryColor.copy(alpha = 0.35f),
+                        startAngle = i * (360f / ticks),
+                        sweepAngle = sweep,
+                        useCenter = false,
+                        topLeft = hudTopLeft,
+                        size = hudSize,
+                        style = Stroke(
+                            width = minDim * (if (major) 0.014f else 0.007f),
+                            cap = StrokeCap.Round
+                        )
+                    )
+                }
+            }
+
+            // 5. Tilted 3D holographic orbital gyro rings inside & around the transparent orb
+            val ringW = shellRadius * 1.88f
+            val ringH = shellRadius * (0.68f + 0.14f * breathPhase)
+            val ringTopLeft = Offset(cx - ringW / 2f, cy - ringH / 2f)
+            val ringSize = Size(ringW, ringH)
+
+            val tiltA = 28f + slowRotation * 0.25f
+            rotate(degrees = tiltA, pivot = Offset(cx, cy)) {
+                drawOval(
+                    brush = Brush.horizontalGradient(
+                        listOf(
+                            primaryColor.copy(alpha = 0.85f),
+                            tertiaryColor.copy(alpha = 0.25f),
+                            secondaryColor.copy(alpha = 0.85f)
+                        )
+                    ),
+                    topLeft = ringTopLeft,
+                    size = ringSize,
+                    style = Stroke(width = minDim * 0.011f)
+                )
+            }
+
+            val tiltB = -34f - fastRotation * 0.2f
+            rotate(degrees = tiltB, pivot = Offset(cx, cy)) {
+                drawOval(
+                    brush = Brush.horizontalGradient(
+                        listOf(
+                            HoloMagenta.copy(alpha = 0.72f),
+                            primaryColor.copy(alpha = 0.22f),
+                            HoloMint.copy(alpha = 0.72f)
+                        )
+                    ),
+                    topLeft = Offset(cx - shellRadius * 0.90f, cy - shellRadius * 0.34f),
+                    size = Size(shellRadius * 1.80f, shellRadius * 0.68f),
+                    style = Stroke(width = minDim * 0.009f)
+                )
+            }
+
+            // 6. Dual digital audio-reactive sine ribbons flowing inside the transparent sphere
+            val waveSpan = shellRadius * 1.48f
+            val startX = cx - waveSpan / 2f
+            val phaseRad = (slowRotation * PI / 180.0) * 4.0
+            val ampA = shellRadius * (0.14f + 0.24f * reactiveLevel)
+            val ampB = shellRadius * (0.10f + 0.18f * reactiveLevel)
+            val steps = 36
+
+            wavePathA.reset()
+            wavePathB.reset()
+            for (i in 0..steps) {
+                val t = i.toDouble() / steps
+                val envelope = sin(t * PI) // taper cleanly to 0 at edges of sphere
+                val x = startX + (waveSpan * t).toFloat()
+                val yA = cy + (sin(t * PI * 3.0 + phaseRad) * ampA * envelope).toFloat()
+                val yB = cy + (cos(t * PI * 2.5 - phaseRad * 1.2) * ampB * envelope).toFloat()
+                if (i == 0) {
+                    wavePathA.moveTo(x, yA)
+                    wavePathB.moveTo(x, yB)
+                } else {
+                    wavePathA.lineTo(x, yA)
+                    wavePathB.lineTo(x, yB)
+                }
+            }
+            drawPath(
+                path = wavePathA,
+                brush = innerRibbonBrush,
+                style = Stroke(width = minDim * 0.014f, cap = StrokeCap.Round)
+            )
+            drawPath(
+                path = wavePathB,
+                brush = Brush.linearGradient(
+                    listOf(HoloMagenta.copy(alpha = 0.65f), primaryColor.copy(alpha = 0.75f))
+                ),
+                style = Stroke(width = minDim * 0.009f, cap = StrokeCap.Round)
+            )
+
+            // 7. Floating holographic orbital data nodes
+            for (i in 0 until 4) {
+                val orbitAngle = ((slowRotation * 1.3f + i * 90f) * PI / 180.0)
+                val orbitR = shellRadius * (0.72f + 0.08f * (i % 2))
+                val nx = cx + (orbitR * cos(orbitAngle)).toFloat()
+                val ny = cy + (orbitR * sin(orbitAngle)).toFloat()
+                val nodeColor = when (i) {
+                    0 -> primaryColor
+                    1 -> HoloMagenta
+                    2 -> HoloMint
+                    else -> secondaryColor
+                }
+                drawCircle(
+                    color = nodeColor.copy(alpha = 0.9f),
+                    radius = minDim * 0.015f,
+                    center = Offset(nx, ny)
+                )
+                drawCircle(
+                    color = nodeColor.copy(alpha = 0.25f),
+                    radius = minDim * 0.036f,
+                    center = Offset(nx, ny)
+                )
+            }
+
+            // 8. Hollow translucent crystalline 4-point AI star aperture at center (no solid ball)
+            val starOuter = shellRadius * (0.28f + 0.06f * reactiveLevel)
+            val starInner = starOuter * 0.34f
+            starPath.reset()
+            for (p in 0 until 8) {
+                val r = if (p % 2 == 0) starOuter else starInner
+                val ang = (p * 45.0 - 90.0) * PI / 180.0
+                val px = cx + (r * cos(ang)).toFloat()
+                val py = cy + (r * sin(ang)).toFloat()
+                if (p == 0) starPath.moveTo(px, py) else starPath.lineTo(px, py)
+            }
+            starPath.close()
+
+            rotate(degrees = if (orbState == OrbState.THINKING) fastRotation * 0.5f else 0f, pivot = Offset(cx, cy)) {
+                drawPath(
+                    path = starPath,
+                    color = primaryColor.copy(alpha = 0.20f)
+                )
+                drawPath(
+                    path = starPath,
+                    brush = Brush.linearGradient(
+                        listOf(Color.White.copy(alpha = 0.9f), primaryColor, secondaryColor)
+                    ),
+                    style = Stroke(width = minDim * 0.012f, cap = StrokeCap.Round)
+                )
+            }
         }
     }
 }
@@ -291,41 +419,39 @@ fun VoiceWaveformStrip(
         initialValue = 0f,
         targetValue = (2f * PI).toFloat(),
         animationSpec = infiniteRepeatable(
-            animation = tween(1400, easing = LinearEasing),
+            animation = tween(1300, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "waveform_phase"
     )
 
     val activeAmp = when (orbState) {
-        OrbState.LISTENING -> audioLevel.coerceIn(0.18f, 1f)
-        OrbState.SPEAKING -> speakingEnergy.coerceIn(0.22f, 1f)
-        OrbState.THINKING -> 0.35f
-        OrbState.ERROR -> 0.4f
-        OrbState.IDLE -> 0.08f
+        OrbState.LISTENING -> audioLevel.coerceIn(0.20f, 1f)
+        OrbState.SPEAKING -> speakingEnergy.coerceIn(0.24f, 1f)
+        OrbState.THINKING -> 0.42f
+        OrbState.ERROR -> 0.35f
+        OrbState.IDLE -> 0.10f
     }
 
-    val barColor = when (orbState) {
-        OrbState.ERROR -> AlertCrimson
-        OrbState.THINKING -> VioletAura
-        else -> CyanGlow
-    }
-    val barBrush = remember(barColor) {
-        Brush.verticalGradient(listOf(barColor, ElectricBlue))
+    val barBrush = remember(orbState) {
+        when (orbState) {
+            OrbState.ERROR -> Brush.horizontalGradient(listOf(AlertCrimson, WarningAmber))
+            else -> Brush.horizontalGradient(listOf(CyanGlow, ElectricBlue, VioletAura, HoloMagenta))
+        }
     }
 
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(28.dp),
+            .height(26.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val barCount = 26
+            val barCount = 28
             val spacing = size.width / (barCount + 1)
-            val barWidth = (spacing * 0.45f).coerceAtLeast(3f)
-            val maxBarHeight = size.height * 0.88f
+            val barWidth = (spacing * 0.42f).coerceAtLeast(3f)
+            val maxBarHeight = size.height * 0.86f
 
             for (i in 0 until barCount) {
                 val centerWeight = 1f - (kotlin.math.abs(i - barCount / 2f) / (barCount / 2f)) * 0.65f

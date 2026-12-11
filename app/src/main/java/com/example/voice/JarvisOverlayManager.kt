@@ -84,30 +84,36 @@ class JarvisOverlayManager(
         if (currentMode == OverlayCardMode.BUBBLE && bubbleView != null) return@runOnMain
         hideCardOnly()
 
-        val orbSize = dp(52)
+        val orbSize = dp(54)
         val container = FrameLayout(context).apply {
             val outerGlow = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
-                intArrayOf(Color.parseColor("#00E5FF"), Color.parseColor("#2979FF"), Color.parseColor("#7C4DFF"))
+                intArrayOf(
+                    Color.parseColor("#CC00E5FF"),
+                    Color.parseColor("#AA2979FF"),
+                    Color.parseColor("#CC7C4DFF"),
+                    Color.parseColor("#BBFF4DCA")
+                )
             ).apply {
                 shape = GradientDrawable.OVAL
-                setStroke(dp(2), Color.parseColor("#B8F8FF"))
+                setStroke(dp(2), Color.parseColor("#D0A6F7FF"))
             }
             background = outerGlow
-            elevation = dp(10).toFloat()
+            elevation = dp(12).toFloat()
 
             val innerCore = View(context).apply {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
-                    setColor(Color.parseColor("#0A1020"))
+                    setColor(Color.parseColor("#AA070C1A"))
+                    setStroke(dp(1), Color.parseColor("#8800E5FF"))
                 }
             }
-            addView(innerCore, FrameLayout.LayoutParams(dp(40), dp(40), Gravity.CENTER))
+            addView(innerCore, FrameLayout.LayoutParams(dp(42), dp(42), Gravity.CENTER))
 
             val label = TextView(context).apply {
                 text = "✦"
-                setTextColor(Color.parseColor("#6CEBFF"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+                setTextColor(Color.parseColor("#9CF4FF"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 21f)
                 gravity = Gravity.CENTER
             }
             addView(label, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
