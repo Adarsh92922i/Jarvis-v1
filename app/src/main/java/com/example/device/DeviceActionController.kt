@@ -224,6 +224,36 @@ class DeviceActionController(private val context: Context) {
         }
     }
 
+    fun openBatteryOptimizationSettings(): DeviceActionResult {
+        return try {
+            val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivitySafely(intent)
+            DeviceActionResult.Executed("BATTERY_SETTINGS", "Opened Battery Optimization settings.")
+        } catch (e: Exception) {
+            openAppDetailsSettings()
+        }
+    }
+
+    fun openDefaultAssistantSettings(): DeviceActionResult {
+        return try {
+            val intent = Intent(Settings.ACTION_VOICE_INPUT_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (intent.resolveActivity(context.packageManager) != null) {
+                startActivitySafely(intent)
+            } else {
+                startActivitySafely(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                })
+            }
+            DeviceActionResult.Executed("DEFAULT_ASSISTANT_SETTINGS", "Opened Default Assistant settings.")
+        } catch (e: Exception) {
+            openSystemSettings()
+        }
+    }
+
     fun openInstagramReels(): DeviceActionResult {
         val pkg = "com.instagram.android"
         if (!isPackageInstalled(pkg)) {

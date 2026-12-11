@@ -70,6 +70,7 @@ import com.example.ui.theme.SuccessEmerald
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.WarningAmber
+import com.example.voice.JarvisVoiceService
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.Dispatchers
@@ -89,11 +90,13 @@ fun SettingsScreen(
     val profile = (profileState as? UiState.Success)?.data ?: UserProfile()
     val isAccessibilityConnected by viewModel.isAccessibilityConnected.collectAsStateWithLifecycle()
     var hasOverlayPermission by remember { mutableStateOf(viewModel.canDrawOverlays()) }
+    var showIdleBubble by remember { mutableStateOf(JarvisVoiceService.isIdleBubbleEnabled(context)) }
     val lifecycleOwner = LocalLifecycleOwner.current
     androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasOverlayPermission = viewModel.canDrawOverlays()
+                showIdleBubble = JarvisVoiceService.isIdleBubbleEnabled(context)
                 viewModel.refreshOverlayPermissionState()
             }
         }
@@ -242,9 +245,43 @@ fun SettingsScreen(
                     )
                 ) {
                     Text(
-                        text = if (hasOverlayPermission) "Manage Display Over Apps" else "Allow Floating Orb Over Apps",
+                        text = if (hasOverlayPermission) "Manage Display Over Apps" else "Allow Floating Sheet Over Apps",
                         fontWeight = FontWeight.Bold
                     )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Show Persistent Mini Bubble", style = MaterialTheme.typography.bodyLarge, color = TextPrimary)
+                        Text("Keep OFF to stay invisible over Reels & Shorts like Gemini until triggered", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                    }
+                    Switch(
+                        checked = showIdleBubble,
+                        onCheckedChange = { enabled ->
+                            showIdleBubble = enabled
+                            JarvisVoiceService.setIdleBubbleEnabled(context, enabled)
+                        },
+                        modifier = Modifier.testTag("settings_idle_bubble_switch")
+                    )
+                }
+
+                Button(
+                    onClick = { viewModel.deviceController.openDefaultAssistantSettings() },
+                    modifier = Modifier.fillMaxWidth().testTag("settings_default_assistant_button"),
+                    colors = ButtonDefaults.buttonColors(containerColor = CyanGlow, contentColor = ObsidianBlack)
+                ) {
+                    Text("Set as Default Assistant (Like Gemini)", fontWeight = FontWeight.Bold)
+                }
+
+                OutlinedButton(
+                    onClick = { viewModel.deviceController.openBatteryOptimizationSettings() },
+                    modifier = Modifier.fillMaxWidth().testTag("settings_battery_optimization_button")
+                ) {
+                    Text("Set Battery to Unrestricted (Keep Hey JARVIS Active)", color = CyanGlow)
                 }
             }
         }

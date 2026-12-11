@@ -65,23 +65,10 @@ class VoskWakeWordManager(context: Context) {
     }
 
     fun createWakeRecognizer(model: Model): Recognizer {
-        val grammar = JSONArray().apply {
-            put("hey jarvis")
-            put("ok jarvis")
-            put("hi jarvis")
-            put("hello jarvis")
-            put("jarvis")
-            put("service")
-            put("hey there")
-            put("[unk]")
-        }.toString()
-
-        return try {
-            Recognizer(model, 16000.0f, grammar)
-        } catch (e: Exception) {
-            Log.w(TAG, "Grammar mode unavailable for model; using full recognizer", e)
-            Recognizer(model, 16000.0f)
-        }
+        // Use the model's full decoder graph instead of a narrow grammar so OOV proper-noun
+        // pronunciation variants ("hey jarvis", "hey jar vis", "hey javis", "hey jarvish")
+        // are recognized reliably even over background YouTube/Instagram audio.
+        return Recognizer(model, 16000.0f)
     }
 
     fun extractWakePhrase(jsonText: String, isFinal: Boolean): String? {
@@ -89,20 +76,69 @@ class VoskWakeWordManager(context: Context) {
         val text = runCatching {
             val obj = JSONObject(jsonText)
             if (isFinal) obj.optString("text") else obj.optString("partial")
-        }.getOrDefault("").lowercase().trim()
+        }.getOrDefault("")
+        return matchWakePhraseText(text)
+    }
 
-        if (text.isBlank()) return null
+    companion object {
+        private val DIRECT_WAKE_PHRASES = listOf(
+            "hey jarvis",
+            "ok jarvis",
+            "okay jarvis",
+            "hi jarvis",
+            "hello jarvis",
+            "hey jar vis",
+            "ok jar vis",
+            "hi jar vis",
+            "hey javis",
+            "hey jarvish",
+            "hey jarves",
+            "hey garvis",
+            "hey charvis",
+            "hey jarvus",
+            "hey jarwis",
+            "a jarvis",
+            "hey service",
+            "ok service",
+            "hey travis",
+            "hey charles"
+        )
 
-        val multiWordMatches = listOf("hey jarvis", "ok jarvis", "hi jarvis", "hello jarvis")
-        multiWordMatches.firstOrNull { it in text }?.let { return it }
+        private val JARVIS_VARIANTS = setOf(
+            "jarvis", "jarvish", "jarves", "javis", "garvis", "charvis", "jarvus", "jarwis"
+        )
 
-        if (isFinal) {
-            val tokens = text.split(Regex("\\s+")).filter { it.isNotBlank() }
-            if (tokens.size <= 2 && "jarvis" in tokens) {
+        fun matchWakePhraseText(rawText: String): String? {
+            val text = rawText
+                .lowercase()
+                .replace(Regex("[^a-z\\s]"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (text.isBlank()) return null
+
+            DIRECT_WAKE_PHRASES.firstOrNull { it in text }?.let { return it }
+
+            val tokens = text.split(' ').filter { it.isNotBlank() }
+            val tail = tokens.takeLast(3)
+            if (tail.any { it in JARVIS_VARIANTS }) {
                 return "jarvis"
             }
+            for (i in 0 until tail.size - 1) {
+                val joined = tail[i] + tail[i + 1]
+                if (joined in JARVIS_VARIANTS) {
+                    return joined
+                }
+            }
+            return null
         }
-        return null
+    }
+
+    fun extractSpokenCommandText(jsonText: String, isFinal: Boolean): String {
+        if (jsonText.isBlank()) return ""
+        return runCatching {
+            val obj = JSONObject(jsonText)
+            if (isFinal) obj.optString("text") else obj.optString("partial")
+        }.getOrDefault("").trim()
     }
 
     fun releaseModel() {

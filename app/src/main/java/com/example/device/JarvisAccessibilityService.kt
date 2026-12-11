@@ -48,10 +48,10 @@ class JarvisAccessibilityService : AccessibilityService() {
     fun swipeNextVideo(): Boolean {
         val metrics = resources.displayMetrics
         val x = metrics.widthPixels * 0.5f
-        // Start safely above bottom HUD cards and swipe cleanly upward to advance Reels/Shorts/feeds
-        val startY = metrics.heightPixels * 0.66f
-        val endY = metrics.heightPixels * 0.20f
-        val gestureOk = performSwipe(x, startY, x, endY, durationMs = 300L)
+        // Crisp vertical fling centered on screen for Instagram Reels, YouTube Shorts, and feeds
+        val startY = metrics.heightPixels * 0.72f
+        val endY = metrics.heightPixels * 0.18f
+        val gestureOk = performSwipe(x, startY, x, endY, durationMs = 240L)
         if (!gestureOk) {
             return performScrollableFallback(forward = true)
         }
@@ -61,9 +61,9 @@ class JarvisAccessibilityService : AccessibilityService() {
     fun swipePreviousVideo(): Boolean {
         val metrics = resources.displayMetrics
         val x = metrics.widthPixels * 0.5f
-        val startY = metrics.heightPixels * 0.26f
-        val endY = metrics.heightPixels * 0.74f
-        val gestureOk = performSwipe(x, startY, x, endY, durationMs = 320L)
+        val startY = metrics.heightPixels * 0.24f
+        val endY = metrics.heightPixels * 0.78f
+        val gestureOk = performSwipe(x, startY, x, endY, durationMs = 240L)
         if (!gestureOk) {
             return performScrollableFallback(forward = false)
         }

@@ -66,6 +66,18 @@
             android:exported="false"
             android:theme="@style/Theme.Jarvis" />
 
+        <activity
+            android:name=".voice.JarvisAssistActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:launchMode="singleInstance"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.ASSIST" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
         <!-- Foreground service for "Hey JARVIS" wake-word & continuous voice listening -->
         <service
             android:name=".voice.JarvisVoiceService"

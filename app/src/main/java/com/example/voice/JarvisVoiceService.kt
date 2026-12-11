@@ -11,7 +11,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Build
@@ -19,6 +22,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -70,9 +74,15 @@ class JarvisVoiceService : Service() {
 
     private var speechRecognizer: SpeechRecognizer? = null
     private var wakeJob: Job? = null
+    private var fallbackCommandJob: Job? = null
     private var overlayManager: JarvisOverlayManager? = null
     private var fallbackDeviceController: DeviceActionController? = null
     private var voskManager: VoskWakeWordManager? = null
+    private var audioManager: AudioManager? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private val prefs by lazy {
+        applicationContext.getSharedPreferences(VOICE_PREFS_NAME, Context.MODE_PRIVATE)
+    }
 
     @Volatile
     private var currentMode: VoiceListeningMode = VoiceListeningMode.OFF
@@ -89,6 +99,7 @@ class JarvisVoiceService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         fallbackDeviceController = DeviceActionController(applicationContext)
         voskManager = VoskWakeWordManager(applicationContext)
         overlayManager = JarvisOverlayManager(
@@ -127,14 +138,32 @@ class JarvisVoiceService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        if (intent == null) {
+            // Sticky restart after OEM process/memory cleanup
+            if (prefs.getBoolean(PREF_WAKE_WORD_ACTIVE, false)) {
+                keepWakeWordActive = true
+                languageTag = prefs.getString(PREF_LANGUAGE_TAG, "en-IN") ?: "en-IN"
+                promoteForeground("Standby: Say \"Hey JARVIS\"")
+                startMode(VoiceListeningMode.WAKE_WORD_STANDBY)
+                refreshOverlayIdleState()
+            }
+            return START_STICKY
+        }
+
+        when (intent.action) {
             ACTION_STOP_SERVICE -> {
+                prefs.edit().putBoolean(PREF_WAKE_WORD_ACTIVE, false).apply()
                 stopListeningInternal()
                 stopSelf()
                 return START_NOT_STICKY
             }
             ACTION_START_WAKE_WORD -> {
                 languageTag = intent.getStringExtra(EXTRA_LANGUAGE_TAG) ?: "en-IN"
+                keepWakeWordActive = true
+                prefs.edit()
+                    .putBoolean(PREF_WAKE_WORD_ACTIVE, true)
+                    .putString(PREF_LANGUAGE_TAG, languageTag)
+                    .apply()
                 promoteForeground("Standby: Say \"Hey JARVIS\"")
                 startMode(VoiceListeningMode.WAKE_WORD_STANDBY)
                 refreshOverlayIdleState()
@@ -161,6 +190,7 @@ class JarvisVoiceService : Service() {
                 _rmsLevel.value = 0f
                 stopWakeMonitor()
                 cancelRecognizer()
+                abandonTransientSpeechFocus()
                 overlayManager?.hideAll()
             }
             ACTION_UPDATE_FOREGROUND_STATE -> {
@@ -226,7 +256,8 @@ class JarvisVoiceService : Service() {
             manager.hideAll()
             return
         }
-        if (keepWakeWordActive && currentMode != VoiceListeningMode.OFF && manager.canDrawOverlays()) {
+        val showBubble = prefs.getBoolean(PREF_SHOW_IDLE_BUBBLE, false)
+        if (showBubble && keepWakeWordActive && currentMode != VoiceListeningMode.OFF && manager.canDrawOverlays()) {
             manager.showBubble()
         } else {
             manager.hideAll()
@@ -272,8 +303,10 @@ class JarvisVoiceService : Service() {
 
         if (mode == VoiceListeningMode.ACTIVE_COMMAND) {
             stopWakeMonitor()
+            requestTransientSpeechFocus()
             mainHandler.post(startRecognizerRunnable)
         } else if (mode == VoiceListeningMode.WAKE_WORD_STANDBY) {
+            abandonTransientSpeechFocus()
             cancelRecognizer()
             startOfflineWakeWordMonitor(initialCooldownMs = 250L)
         }
@@ -286,6 +319,9 @@ class JarvisVoiceService : Service() {
         _wakeWordSetupStatus.value = null
         _rmsLevel.value = 0f
         stopWakeMonitor()
+        fallbackCommandJob?.cancel()
+        fallbackCommandJob = null
+        abandonTransientSpeechFocus()
         mainHandler.removeCallbacksAndMessages(null)
         cancelRecognizer()
         overlayManager?.hideAll()
@@ -300,6 +336,44 @@ class JarvisVoiceService : Service() {
     private fun stopWakeMonitor() {
         wakeJob?.cancel()
         wakeJob = null
+    }
+
+    private fun requestTransientSpeechFocus() {
+        val am = audioManager ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                    .setAudioAttributes(attrs)
+                    .setWillPauseWhenDucked(true)
+                    .build()
+                audioFocusRequest = req
+                am.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(
+                    null,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
+                )
+            }
+        }
+    }
+
+    private fun abandonTransientSpeechFocus() {
+        val am = audioManager ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+                audioFocusRequest = null
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(null)
+            }
+        }
     }
 
     /**
@@ -371,6 +445,9 @@ class JarvisVoiceService : Service() {
                 recorder.startRecording()
                 val buffer = ShortArray(2048) // ~128ms chunks
                 var wasAssistantSpeaking = false
+                var lastResetElapsed = SystemClock.elapsedRealtime()
+                var consecutiveZeroChunks = 0
+                var notifiedZeroMic = false
 
                 while (isActive && currentMode == VoiceListeningMode.WAKE_WORD_STANDBY && !isRecognizerActive) {
                     val read = recorder.read(buffer, 0, buffer.size)
@@ -388,12 +465,35 @@ class JarvisVoiceService : Service() {
                     val rms = sqrt(sumSq / read)
                     _rmsLevel.value = ((rms - 100.0) / 1800.0).toFloat().coerceIn(0f, 1f)
 
+                    if (rms < 0.5) {
+                        consecutiveZeroChunks++
+                        if (consecutiveZeroChunks >= 40 && !notifiedZeroMic) {
+                            notifiedZeroMic = true
+                            Log.w(TAG, "Background mic delivering zeros (mic muted by system/another call)")
+                            updateNotification("Mic paused by system — tap floating J orb")
+                        }
+                    } else {
+                        if (notifiedZeroMic) {
+                            notifiedZeroMic = false
+                            updateNotification("Standby: Say \"Hey JARVIS\"")
+                        }
+                        consecutiveZeroChunks = 0
+                    }
+
                     // Pause Vosk decoding while JARVIS is speaking via TTS so it never self-triggers
                     if (isAssistantSpeaking) {
                         wasAssistantSpeaking = true
                         continue
                     } else if (wasAssistantSpeaking) {
                         wasAssistantSpeaking = false
+                        lastResetElapsed = SystemClock.elapsedRealtime()
+                        runCatching { recognizer.reset() }
+                    }
+
+                    // Periodically reset decoder window so background video audio never bloats partialResult
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastResetElapsed >= 14_000L) {
+                        lastResetElapsed = now
                         runCatching { recognizer.reset() }
                     }
 
@@ -422,22 +522,25 @@ class JarvisVoiceService : Service() {
             }
 
             if (detectedWake && isActive && currentMode == VoiceListeningMode.WAKE_WORD_STANDBY && !isRecognizerActive) {
-                // Hand microphone cleanly to SpeechRecognizer for single-turn command capture
-                delay(60L)
+                // Pause/duck Instagram/YouTube audio & give audio HAL 180ms to release AudioRecord
+                requestTransientSpeechFocus()
+                delay(180L)
                 currentMode = VoiceListeningMode.ACTIVE_COMMAND
                 _listeningMode.value = VoiceListeningMode.ACTIVE_COMMAND
                 _events.tryEmit(VoiceEvent.WakeWordTriggered)
                 updateNotification("Yes Sir, listening...")
-                if (!isAppInForeground) {
-                    mainHandler.removeCallbacks(autoCollapseRunnable)
-                    overlayManager?.showExpandedCard(
-                        status = "LISTENING",
-                        query = "",
-                        reply = "Yes Sir, speak your command...",
-                        accentHex = "#00E5FF"
-                    )
+                mainHandler.post {
+                    if (!isAppInForeground) {
+                        mainHandler.removeCallbacks(autoCollapseRunnable)
+                        overlayManager?.showExpandedCard(
+                            status = "LISTENING",
+                            query = "",
+                            reply = "Yes Sir, speak your command...",
+                            accentHex = "#00E5FF"
+                        )
+                    }
+                    startRecognizerOnce()
                 }
-                mainHandler.post(startRecognizerRunnable)
             }
         }
     }
@@ -615,17 +718,25 @@ class JarvisVoiceService : Service() {
             "take a photo" in lower || "take picture" in lower || "selfie" in lower ||
             "photo click" in lower || "photo khicho" in lower
 
-        if (isMediaScrollNext || isMediaScrollPrev || "pause" in lower || "resume" in lower || "like" in lower) {
+        val isGestureAction = isMediaScrollNext || isMediaScrollPrev || "pause" in lower || "resume" in lower || "like" in lower
+        if (isGestureAction) {
             mainHandler.removeCallbacks(autoCollapseRunnable)
             refreshOverlayIdleState()
+            if (controller != null) {
+                mainHandler.postDelayed({
+                    when {
+                        isMediaScrollPrev -> controller.performMediaGesture("previous")
+                        isMediaScrollNext -> controller.performMediaGesture("next")
+                        "pause" in lower || "resume" in lower -> controller.performMediaGesture("pause_resume")
+                        "like" in lower -> controller.performMediaGesture("like")
+                    }
+                }, 160L)
+                return
+            }
         }
 
         val quickResult: DeviceActionResult? = when {
             controller == null -> null
-            isMediaScrollPrev -> controller.performMediaGesture("previous")
-            isMediaScrollNext -> controller.performMediaGesture("next")
-            "pause" in lower || "resume" in lower -> controller.performMediaGesture("pause_resume")
-            "like" in lower -> controller.performMediaGesture("like")
             isTakePhoto -> controller.takePhotoWithCamera(useFrontCamera = "selfie" in lower || "front" in lower)
             "open camera" in lower -> controller.openCamera()
             "open instagram" in lower -> controller.openAppByName("instagram")
@@ -640,9 +751,7 @@ class JarvisVoiceService : Service() {
                 is DeviceActionResult.NeedsPermission -> quickResult.message
                 is DeviceActionResult.Unavailable -> quickResult.message
             }
-            val isScrollExecuted = quickResult is DeviceActionResult.Executed &&
-                (isMediaScrollNext || isMediaScrollPrev)
-            if (!isAppInForeground && !isScrollExecuted) {
+            if (!isAppInForeground) {
                 overlayManager?.showExpandedCard(
                     status = if (quickResult is DeviceActionResult.Executed) "DONE" else "ACTION NEEDED",
                     query = commandText,
@@ -667,6 +776,7 @@ class JarvisVoiceService : Service() {
         when (errorCode) {
             SpeechRecognizer.ERROR_NO_MATCH,
             SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                abandonTransientSpeechFocus()
                 if (!isAppInForeground) {
                     overlayManager?.updateCardIfExpanded(
                         status = "STANDBY",
@@ -678,24 +788,38 @@ class JarvisVoiceService : Service() {
                 }
                 returnToStandbyOrStop(cooldownMs = 700L)
             }
-            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
+            SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
+            SpeechRecognizer.ERROR_AUDIO,
+            SpeechRecognizer.ERROR_CLIENT,
+            SpeechRecognizer.ERROR_SERVER,
+            SpeechRecognizer.ERROR_NETWORK,
+            SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> {
+                // Fallback to offline Vosk command capture if background SpeechRecognizer is blocked by OEM ROM
                 consecutiveErrors++
-                returnToStandbyOrStop(cooldownMs = (900L * consecutiveErrors).coerceAtMost(3000L))
+                if (!isAppInForeground && consecutiveErrors <= 1) {
+                    startVoskCommandFallback()
+                } else {
+                    abandonTransientSpeechFocus()
+                    if (!isAppInForeground) {
+                        overlayManager?.updateCardIfExpanded(
+                            status = "MIC BUSY",
+                            query = null,
+                            reply = "Tap the floating J orb or Speak button to retry.",
+                            accentHex = "#FFAB00"
+                        )
+                        scheduleOverlayCollapse(3000L)
+                    }
+                    returnToStandbyOrStop(cooldownMs = 1200L)
+                }
             }
             SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
+                abandonTransientSpeechFocus()
                 _events.tryEmit(VoiceEvent.Error("Microphone permission is required for voice control."))
                 stopListeningInternal()
                 stopSelf()
             }
-            SpeechRecognizer.ERROR_NETWORK,
-            SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> {
-                consecutiveErrors++
-                if (consecutiveErrors > 2) {
-                    _events.tryEmit(VoiceEvent.Error("Speech recognition network unavailable."))
-                }
-                returnToStandbyOrStop(cooldownMs = 1500L)
-            }
             else -> {
+                abandonTransientSpeechFocus()
                 if (!keepWakeWordActive) {
                     _events.tryEmit(VoiceEvent.Error("Could not capture speech clearly. Tap the orb to retry."))
                     stopListeningInternal()
@@ -707,14 +831,132 @@ class JarvisVoiceService : Service() {
         }
     }
 
+    @SuppressLint("MissingPermission")
+    private fun startVoskCommandFallback() {
+        fallbackCommandJob?.cancel()
+        fallbackCommandJob = serviceScope.launch {
+            val manager = voskManager
+            val modelRes = manager?.ensureModelLoaded {}
+            val model = modelRes?.getOrNull()
+            if (manager == null || model == null) {
+                abandonTransientSpeechFocus()
+                returnToStandbyOrStop(cooldownMs = 1000L)
+                return@launch
+            }
+
+            if (!isAppInForeground) {
+                overlayManager?.showExpandedCard(
+                    status = "LISTENING (OFFLINE)",
+                    query = "",
+                    reply = "Listening offline... speak your command",
+                    accentHex = "#00E5FF"
+                )
+            }
+
+            delay(140L)
+            val sampleRate = 16000
+            val minBuf = AudioRecord.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            )
+            var recorder: AudioRecord? = null
+            var recognizer: Recognizer? = null
+            var finalCommand = ""
+
+            try {
+                recognizer = manager.createWakeRecognizer(model)
+                recorder = createBestAudioRecord(sampleRate, maxOf(minBuf * 2, 8192))
+                if (recorder == null || recorder.state != AudioRecord.STATE_INITIALIZED) {
+                    recorder?.release()
+                    return@launch
+                }
+                recorder.startRecording()
+                val buf = ShortArray(2048)
+                val startMs = SystemClock.elapsedRealtime()
+                var lastSpeechMs = startMs
+                var heardAnySpeech = false
+
+                while (isActive && SystemClock.elapsedRealtime() - startMs < 5500L) {
+                    val read = recorder.read(buf, 0, buf.size)
+                    if (read <= 0) {
+                        delay(40L)
+                        continue
+                    }
+                    var sumSq = 0.0
+                    for (i in 0 until read) {
+                        val s = buf[i].toDouble()
+                        sumSq += s * s
+                    }
+                    val rms = sqrt(sumSq / read)
+                    _rmsLevel.value = ((rms - 100.0) / 1800.0).toFloat().coerceIn(0f, 1f)
+                    if (rms > 240.0) {
+                        heardAnySpeech = true
+                        lastSpeechMs = SystemClock.elapsedRealtime()
+                    }
+
+                    val isFinal = recognizer.acceptWaveForm(buf, read)
+                    val txt = manager.extractSpokenCommandText(
+                        if (isFinal) recognizer.result else recognizer.partialResult,
+                        isFinal = isFinal
+                    )
+                    if (txt.isNotBlank()) {
+                        finalCommand = txt
+                        if (!isAppInForeground) {
+                            overlayManager?.updateCardIfExpanded(
+                                status = "LISTENING (OFFLINE)",
+                                query = txt,
+                                reply = null,
+                                accentHex = "#00E5FF"
+                            )
+                        }
+                    }
+                    if (isFinal && finalCommand.isNotBlank()) break
+                    if (heardAnySpeech && SystemClock.elapsedRealtime() - lastSpeechMs > 1300L && finalCommand.isNotBlank()) {
+                        break
+                    }
+                }
+                if (finalCommand.isBlank()) {
+                    finalCommand = manager.extractSpokenCommandText(recognizer.finalResult, isFinal = true)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Vosk fallback capture failed", e)
+            } finally {
+                _rmsLevel.value = 0f
+                runCatching {
+                    recorder?.stop()
+                    recorder?.release()
+                }
+                runCatching { recognizer?.close() }
+                abandonTransientSpeechFocus()
+            }
+
+            if (finalCommand.isNotBlank()) {
+                mainHandler.post { handleActiveCommandMatches(listOf(finalCommand)) }
+            } else {
+                if (!isAppInForeground) {
+                    overlayManager?.updateCardIfExpanded(
+                        status = "STANDBY",
+                        query = null,
+                        reply = "Didn't hear a command. Say \"Hey JARVIS\" anytime.",
+                        accentHex = "#00E5FF"
+                    )
+                    scheduleOverlayCollapse(2500L)
+                }
+                returnToStandbyOrStop(cooldownMs = 700L)
+            }
+        }
+    }
+
     private fun returnToStandbyOrStop(cooldownMs: Long) {
         if (currentMode == VoiceListeningMode.OFF) return
+        abandonTransientSpeechFocus()
         if (keepWakeWordActive) {
             currentMode = VoiceListeningMode.WAKE_WORD_STANDBY
             _listeningMode.value = VoiceListeningMode.WAKE_WORD_STANDBY
             updateNotification("Standby: Say \"Hey JARVIS\"")
             if (!isAppInForeground && overlayManager?.isExpanded() == false) {
-                overlayManager?.showBubble()
+                refreshOverlayIdleState()
             }
             startOfflineWakeWordMonitor(initialCooldownMs = cooldownMs)
         } else {
@@ -786,6 +1028,10 @@ class JarvisVoiceService : Service() {
         const val EXTRA_OVERLAY_ACCENT = "extra_overlay_accent"
         const val EXTRA_OVERLAY_AUTOCOLLAPSE_MS = "extra_overlay_autocollapse_ms"
         const val EXTRA_PENDING_VOICE_COMMAND = "extra_pending_voice_command"
+        private const val VOICE_PREFS_NAME = "jarvis_voice_prefs"
+        private const val PREF_WAKE_WORD_ACTIVE = "pref_wake_word_active"
+        private const val PREF_LANGUAGE_TAG = "pref_language_tag"
+        private const val PREF_SHOW_IDLE_BUBBLE = "pref_show_idle_bubble"
 
         @Volatile
         var keepWakeWordActive: Boolean = false
@@ -885,6 +1131,21 @@ class JarvisVoiceService : Service() {
                     action = ACTION_COLLAPSE_OVERLAY
                 })
             }
+        }
+
+        fun isIdleBubbleEnabled(context: Context): Boolean {
+            return context.applicationContext
+                .getSharedPreferences(VOICE_PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(PREF_SHOW_IDLE_BUBBLE, false)
+        }
+
+        fun setIdleBubbleEnabled(context: Context, enabled: Boolean) {
+            context.applicationContext
+                .getSharedPreferences(VOICE_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(PREF_SHOW_IDLE_BUBBLE, enabled)
+                .apply()
+            collapseOverlayNow(context)
         }
     }
 }

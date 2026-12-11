@@ -8,6 +8,8 @@ import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.text.TextUtils
 import android.util.Log
@@ -32,6 +34,13 @@ enum class OverlayCardMode {
     EXPANDED
 }
 
+/**
+ * Gemini-style floating overlay manager:
+ * - Invisible during idle standby by default (so Reels/Shorts play unobstructed),
+ *   or optional mini orb bubble if enabled in Systems.
+ * - Slides up a sleek dark-glass Gemini-inspired bottom sheet with an animated
+ *   Cyan-Blue-Violet aura glow bar when "Hey JARVIS" activates, then dismisses cleanly.
+ */
 class JarvisOverlayManager(
     private val context: Context,
     private val onMicRequested: () -> Unit,
@@ -39,7 +48,9 @@ class JarvisOverlayManager(
     private val onCollapseRequested: () -> Unit
 ) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val mainHandler = Handler(Looper.getMainLooper())
 
+    @Volatile
     private var currentMode = OverlayCardMode.HIDDEN
     private var bubbleView: View? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
@@ -49,27 +60,38 @@ class JarvisOverlayManager(
     private var cardStatusText: TextView? = null
     private var cardQueryText: TextView? = null
     private var cardReplyText: TextView? = null
-    private var cardDotView: View? = null
+    private var cardSparkleView: TextView? = null
+    private var cardGlowBar: View? = null
+    private var glowBarAnimator: ValueAnimator? = null
+    private var cardBorderDrawable: GradientDrawable? = null
 
     private var savedBubbleX = dp(16)
     private var savedBubbleY = dp(240)
 
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
+        }
+    }
+
     fun canDrawOverlays(): Boolean =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) Settings.canDrawOverlays(context) else true
 
-    fun showBubble() {
-        if (!canDrawOverlays()) return
-        if (currentMode == OverlayCardMode.BUBBLE && bubbleView != null) return
+    fun showBubble() = runOnMain {
+        if (!canDrawOverlays()) return@runOnMain
+        if (currentMode == OverlayCardMode.BUBBLE && bubbleView != null) return@runOnMain
         hideCardOnly()
 
-        val orbSize = dp(58)
+        val orbSize = dp(52)
         val container = FrameLayout(context).apply {
             val outerGlow = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
                 intArrayOf(Color.parseColor("#00E5FF"), Color.parseColor("#2979FF"), Color.parseColor("#7C4DFF"))
             ).apply {
                 shape = GradientDrawable.OVAL
-                setStroke(dp(2), Color.parseColor("#A6F7FF"))
+                setStroke(dp(2), Color.parseColor("#B8F8FF"))
             }
             background = outerGlow
             elevation = dp(10).toFloat()
@@ -77,20 +99,15 @@ class JarvisOverlayManager(
             val innerCore = View(context).apply {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
-                    setColor(Color.parseColor("#081124"))
-                    setStroke(dp(2), Color.parseColor("#00E5FF"))
+                    setColor(Color.parseColor("#0A1020"))
                 }
             }
-            addView(
-                innerCore,
-                FrameLayout.LayoutParams(dp(42), dp(42), Gravity.CENTER)
-            )
+            addView(innerCore, FrameLayout.LayoutParams(dp(40), dp(40), Gravity.CENTER))
 
             val label = TextView(context).apply {
-                text = "J"
-                setTextColor(Color.parseColor("#00E5FF"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                text = "✦"
+                setTextColor(Color.parseColor("#6CEBFF"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
                 gravity = Gravity.CENTER
             }
             addView(label, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
@@ -125,9 +142,9 @@ class JarvisOverlayManager(
         status: String,
         query: String = "",
         reply: String = "",
-        accentHex: String = "#00E5FF"
-    ) {
-        if (!canDrawOverlays()) return
+        accentHex: String = "#4FC3F7"
+    ) = runOnMain {
+        if (!canDrawOverlays()) return@runOnMain
 
         if (currentMode != OverlayCardMode.EXPANDED || cardView == null) {
             hideBubbleOnly()
@@ -140,13 +157,13 @@ class JarvisOverlayManager(
         status: String,
         query: String? = null,
         reply: String? = null,
-        accentHex: String = "#00E5FF"
-    ) {
-        if (currentMode != OverlayCardMode.EXPANDED || cardView == null) return
+        accentHex: String = "#4FC3F7"
+    ) = runOnMain {
+        if (currentMode != OverlayCardMode.EXPANDED || cardView == null) return@runOnMain
         updateCardContent(status = status, query = query, reply = reply, accentHex = accentHex)
     }
 
-    fun hideAll() {
+    fun hideAll() = runOnMain {
         hideBubbleOnly()
         hideCardOnly()
         currentMode = OverlayCardMode.HIDDEN
@@ -154,60 +171,76 @@ class JarvisOverlayManager(
 
     fun isExpanded(): Boolean = currentMode == OverlayCardMode.EXPANDED
 
-    private var cardBorderDrawable: GradientDrawable? = null
-
     private fun buildAndAttachCard() {
         val borderDrawable = GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(Color.parseColor("#F2081022"), Color.parseColor("#F5050A18"))
+            intArrayOf(Color.parseColor("#FA131726"), Color.parseColor("#FC0C101C"))
         ).apply {
-            cornerRadius = dp(24).toFloat()
-            setStroke(dp(2), Color.parseColor("#8000E5FF"))
+            cornerRadius = dp(28).toFloat()
+            setStroke(dp(1), Color.parseColor("#557AA8FF"))
         }
         cardBorderDrawable = borderDrawable
 
-        val root = LinearLayout(context).apply {
+        val wrapper = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(14))
             background = borderDrawable
-            elevation = dp(16).toFloat()
+            elevation = dp(20).toFloat()
+            clipToOutline = true
         }
 
-        // Top HUD bar
+        // Gemini-style top aura light bar
+        val glowBar = View(context).apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(
+                    Color.parseColor("#00E5FF"),
+                    Color.parseColor("#448AFF"),
+                    Color.parseColor("#9C6BFF"),
+                    Color.parseColor("#00E5FF")
+                )
+            )
+        }
+        cardGlowBar = glowBar
+        wrapper.addView(glowBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(4)))
+
+        val root = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(14), dp(18), dp(14))
+        }
+        wrapper.addView(root)
+
+        // Header row: ✦ JARVIS • Status    [App] [×]
         val header = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        val dot = View(context).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#00E5FF"))
-            }
+        val sparkle = TextView(context).apply {
+            text = "✦"
+            setTextColor(Color.parseColor("#5CE1FF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            setPadding(0, 0, dp(8), 0)
         }
-        cardDotView = dot
-        header.addView(dot, LinearLayout.LayoutParams(dp(10), dp(10)).apply {
-            marginEnd = dp(8)
-        })
+        cardSparkleView = sparkle
+        header.addView(sparkle)
 
         val title = TextView(context).apply {
-            text = "J.A.R.V.I.S."
+            text = "JARVIS"
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         }
         header.addView(title)
 
         val statusTv = TextView(context).apply {
-            text = " • LISTENING"
-            setTextColor(Color.parseColor("#00E5FF"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            typeface = Typeface.MONOSPACE
+            text = "  •  Listening..."
+            setTextColor(Color.parseColor("#8AB4F8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
         }
         cardStatusText = statusTv
         header.addView(statusTv, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
-        val openBtn = makePillButton("App", "#1E2D52", "#00E5FF") {
+        val openBtn = makePillButton("Open", "#1E263D", "#A8C7FA") {
             runCatching {
                 val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
                     ?: android.content.Intent(context, MainActivity::class.java)
@@ -220,27 +253,26 @@ class JarvisOverlayManager(
             marginEnd = dp(6)
         })
 
-        val closeBtn = makePillButton("×", "#26192C", "#FF5252") {
+        val closeBtn = makePillButton("×", "#241E30", "#F28B82") {
             onCollapseRequested()
         }
         header.addView(closeBtn)
-
         root.addView(header)
 
-        // Query / Transcript text
+        // Spoken Query preview
         val queryTv = TextView(context).apply {
-            setTextColor(Color.parseColor("#A5C4E8"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextColor(Color.parseColor("#C2D7F7"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
-            setPadding(0, dp(8), 0, dp(4))
+            setPadding(0, dp(10), 0, dp(2))
             visibility = View.GONE
         }
         cardQueryText = queryTv
         root.addView(queryTv)
 
-        // Max-height capped Scrollable Reply area
-        val maxReplyPx = dp(200)
+        // Scrollable Reply text
+        val maxReplyPx = dp(180)
         val scroll = object : ScrollView(context) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
                 val maxSpec = View.MeasureSpec.makeMeasureSpec(maxReplyPx, View.MeasureSpec.AT_MOST)
@@ -250,42 +282,40 @@ class JarvisOverlayManager(
             isVerticalScrollBarEnabled = true
         }
         val replyTv = TextView(context).apply {
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextColor(Color.parseColor("#F1F4F9"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             setLineSpacing(dp(3).toFloat(), 1f)
-            setPadding(0, dp(4), 0, dp(6))
+            setPadding(0, dp(6), 0, dp(6))
         }
         cardReplyText = replyTv
         scroll.addView(replyTv)
         root.addView(
             scroll,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(2)
-            }
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
 
-        // Action row
+        // Gemini-style bottom action pills
         val actions = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
             setPadding(0, dp(8), 0, 0)
         }
 
-        val stopBtn = makePillButton("Stop", "#2A1822", "#FF6E7F") {
+        val stopBtn = makePillButton("Stop", "#2A1F28", "#F28B82") {
             onStopRequested()
         }
         actions.addView(stopBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
             marginEnd = dp(8)
         })
 
-        val micBtn = makePillButton("Speak", "#00E5FF", "#040814") {
+        val micBtn = makePillButton("✦ Speak", "#A8C7FA", "#091021") {
             onMicRequested()
         }
         actions.addView(micBtn)
         root.addView(actions)
 
         val screenWidth = context.resources.displayMetrics.widthPixels
-        val cardWidth = minOf(screenWidth - dp(24), dp(420))
+        val cardWidth = minOf(screenWidth - dp(20), dp(460))
         val params = WindowManager.LayoutParams(
             cardWidth,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -294,15 +324,16 @@ class JarvisOverlayManager(
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            y = dp(32)
+            y = dp(16)
         }
 
         runCatching {
-            windowManager.addView(root, params)
-            cardView = root
+            windowManager.addView(wrapper, params)
+            cardView = wrapper
             currentMode = OverlayCardMode.EXPANDED
+            startGlowBarPulse(glowBar)
         }.onFailure {
-            Log.e(TAG, "Failed to attach expanded overlay card", it)
+            Log.e(TAG, "Failed to attach Gemini-style overlay card", it)
         }
     }
 
@@ -312,12 +343,12 @@ class JarvisOverlayManager(
         reply: String?,
         accentHex: String
     ) {
-        val color = runCatching { Color.parseColor(accentHex) }.getOrDefault(Color.CYAN)
-        val strokeColor = Color.argb(145, Color.red(color), Color.green(color), Color.blue(color))
-        cardBorderDrawable?.setStroke(dp(2), strokeColor)
-        cardStatusText?.text = " • $status"
+        val color = runCatching { Color.parseColor(accentHex) }.getOrDefault(Color.parseColor("#8AB4F8"))
+        val strokeColor = Color.argb(120, Color.red(color), Color.green(color), Color.blue(color))
+        cardBorderDrawable?.setStroke(dp(1), strokeColor)
+        cardStatusText?.text = "  •  $status"
         cardStatusText?.setTextColor(color)
-        (cardDotView?.background as? GradientDrawable)?.setColor(color)
+        cardSparkleView?.setTextColor(color)
 
         if (query != null) {
             if (query.isBlank()) {
@@ -339,9 +370,9 @@ class JarvisOverlayManager(
             setTextColor(Color.parseColor(fgHex))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setPadding(dp(14), dp(7), dp(14), dp(7))
             background = GradientDrawable().apply {
-                cornerRadius = dp(16).toFloat()
+                cornerRadius = dp(18).toFloat()
                 setColor(Color.parseColor(bgHex))
             }
             setOnClickListener { onClick() }
@@ -404,6 +435,20 @@ class JarvisOverlayManager(
         }
     }
 
+    private fun startGlowBarPulse(target: View) {
+        glowBarAnimator?.cancel()
+        glowBarAnimator = ValueAnimator.ofFloat(0.55f, 1.0f).apply {
+            duration = 950L
+            repeatMode = ValueAnimator.REVERSE
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = AccelerateDecelerateInterpolator()
+            addUpdateListener { anim ->
+                target.alpha = anim.animatedValue as Float
+            }
+            start()
+        }
+    }
+
     private fun hideBubbleOnly() {
         pulseAnimator?.cancel()
         pulseAnimator = null
@@ -415,6 +460,8 @@ class JarvisOverlayManager(
     }
 
     private fun hideCardOnly() {
+        glowBarAnimator?.cancel()
+        glowBarAnimator = null
         cardView?.let { v ->
             runCatching { windowManager.removeViewImmediate(v) }
         }
@@ -422,7 +469,8 @@ class JarvisOverlayManager(
         cardStatusText = null
         cardQueryText = null
         cardReplyText = null
-        cardDotView = null
+        cardSparkleView = null
+        cardGlowBar = null
     }
 
     private fun overlayWindowType(): Int =

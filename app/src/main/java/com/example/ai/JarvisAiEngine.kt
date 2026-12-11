@@ -431,15 +431,16 @@ class JarvisAiEngine {
 
     private fun isNextMediaScrollCommand(lower: String): Boolean {
         val exact = setOf(
-            "next reel", "next short", "next video", "scroll down", "swipe up", "scroll",
-            "scroll reel", "scroll reels", "reel scroll", "reels scroll",
+            "next", "agla", "scroll", "next reel", "next short", "next video", "scroll down",
+            "swipe up", "scroll reel", "scroll reels", "reel scroll", "reels scroll",
             "scroll yt", "yt scroll", "scroll youtube", "youtube scroll",
-            "scroll short", "scroll shorts", "shorts scroll",
+            "scroll short", "scroll shorts", "shorts scroll", "short scroll",
             "agla reel", "agla short", "agla video", "reel badlo", "short badlo", "video badlo",
-            "scroll reels down", "scroll youtube down", "youtube scroll karo", "reels scroll karo"
+            "scroll reels down", "scroll youtube down", "youtube scroll karo",
+            "reels scroll karo", "shorts scroll karo", "reel scroll karo", "short scroll karo"
         )
         if (lower in exact) return true
-        val hasScrollVerb = "scroll" in lower || "swipe" in lower || "next" in lower || "agla" in lower
+        val hasScrollVerb = "scroll" in lower || "swipe" in lower || "next" in lower || "agla" in lower || "badlo" in lower
         val hasTarget = "reel" in lower || "short" in lower || "youtube" in lower || "yt" in lower ||
             "video" in lower || "feed" in lower || "down" in lower || "up" in lower
         val isPrev = isPreviousMediaScrollCommand(lower)
@@ -448,6 +449,7 @@ class JarvisAiEngine {
 
     private fun isPreviousMediaScrollCommand(lower: String): Boolean {
         val exact = setOf(
+            "previous", "prev", "pichla",
             "previous reel", "previous short", "prev reel", "prev short", "previous video",
             "scroll up", "swipe down", "pichla reel", "pichla short", "pichla video", "upar scroll"
         )
