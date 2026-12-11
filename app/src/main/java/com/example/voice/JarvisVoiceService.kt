@@ -2,13 +2,16 @@ package com.example.voice
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
@@ -22,6 +25,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -79,6 +83,9 @@ class JarvisVoiceService : Service() {
     private var fallbackDeviceController: DeviceActionController? = null
     private var voskManager: VoskWakeWordManager? = null
     private var audioManager: AudioManager? = null
+    private var powerManager: PowerManager? = null
+    private var keyguardManager: KeyguardManager? = null
+    private var standbyWakeLock: PowerManager.WakeLock? = null
     private var audioFocusRequest: AudioFocusRequest? = null
     private val prefs by lazy {
         applicationContext.getSharedPreferences(VOICE_PREFS_NAME, Context.MODE_PRIVATE)
@@ -88,11 +95,29 @@ class JarvisVoiceService : Service() {
     private var currentMode: VoiceListeningMode = VoiceListeningMode.OFF
     @Volatile
     private var isRecognizerActive: Boolean = false
+    @Volatile
+    private var pausedForAssistSheet: Boolean = false
+    private var preferMicSource: Boolean = true
     private var languageTag: String = "en-IN"
     private var consecutiveErrors = 0
 
     private val startRecognizerRunnable = Runnable { startRecognizerOnce() }
     private val autoCollapseRunnable = Runnable { refreshOverlayIdleState() }
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            if (action == Intent.ACTION_SCREEN_ON || action == Intent.ACTION_USER_PRESENT) {
+                if (keepWakeWordActive && !pausedForAssistSheet &&
+                    currentMode == VoiceListeningMode.WAKE_WORD_STANDBY &&
+                    (wakeJob == null || wakeJob?.isActive != true)
+                ) {
+                    Log.i(TAG, "Screen woke/unlocked; ensuring offline wake monitor is active")
+                    startOfflineWakeWordMonitor(initialCooldownMs = 150L)
+                }
+            }
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -100,6 +125,19 @@ class JarvisVoiceService : Service() {
         super.onCreate()
         createNotificationChannel()
         audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        keyguardManager = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        runCatching {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(screenReceiver, filter)
+            }
+        }
         fallbackDeviceController = DeviceActionController(applicationContext)
         voskManager = VoskWakeWordManager(applicationContext)
         overlayManager = JarvisOverlayManager(
@@ -227,16 +265,32 @@ class JarvisVoiceService : Service() {
                 mainHandler.removeCallbacks(autoCollapseRunnable)
                 refreshOverlayIdleState()
             }
+            ACTION_PAUSE_FOR_ASSIST -> {
+                pausedForAssistSheet = true
+                stopWakeMonitor()
+                cancelRecognizer()
+                overlayManager?.hideAll()
+            }
+            ACTION_RESUME_WAKE_WORD -> {
+                pausedForAssistSheet = false
+                if (keepWakeWordActive) {
+                    promoteForeground("Standby: Say \"Hey JARVIS\"")
+                    startMode(VoiceListeningMode.WAKE_WORD_STANDBY)
+                    refreshOverlayIdleState()
+                }
+            }
         }
         return START_STICKY
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        runCatching { unregisterReceiver(screenReceiver) }
         currentMode = VoiceListeningMode.OFF
         _listeningMode.value = VoiceListeningMode.OFF
         _wakeWordSetupStatus.value = null
         _rmsLevel.value = 0f
+        releaseStandbyWakeLock()
         stopWakeMonitor()
         serviceScope.cancel()
         mainHandler.removeCallbacksAndMessages(null)
@@ -271,14 +325,82 @@ class JarvisVoiceService : Service() {
 
     private fun promoteForeground(statusText: String) {
         val notification = buildNotification(statusText)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "Unable to promote foreground microphone service", err)
+        }
+    }
+
+    @SuppressLint("WakelockTimeout")
+    private fun acquireStandbyWakeLock() {
+        val pm = powerManager ?: return
+        runCatching {
+            val lock = standbyWakeLock ?: pm.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "Jarvis:WakeWordStandby"
+            ).apply {
+                setReferenceCounted(false)
+                standbyWakeLock = this
+            }
+            if (!lock.isHeld) {
+                lock.acquire()
+            }
+        }
+    }
+
+    private fun releaseStandbyWakeLock() {
+        runCatching {
+            standbyWakeLock?.let { if (it.isHeld) it.release() }
+        }
+    }
+
+    private fun isDeviceLockedOrScreenOff(): Boolean {
+        val locked = keyguardManager?.isKeyguardLocked == true
+        val screenInteractive = powerManager?.isInteractive != false
+        return locked || !screenInteractive
+    }
+
+    @Suppress("DEPRECATION")
+    private fun wakeDisplayBriefly() {
+        val pm = powerManager ?: return
+        runCatching {
+            val screenLock = pm.newWakeLock(
+                PowerManager.FULL_WAKE_LOCK or
+                    PowerManager.ACQUIRE_CAUSES_WAKEUP or
+                    PowerManager.ON_AFTER_RELEASE,
+                "Jarvis:WakeScreenPrompt"
             )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+            screenLock.acquire(5000L)
+        }
+    }
+
+    private fun launchGeminiAssistSheet(prefillQuery: String? = null) {
+        if (isDeviceLockedOrScreenOff()) {
+            wakeDisplayBriefly()
+        }
+        runCatching {
+            val assistIntent = Intent(this, JarvisAssistActivity::class.java).apply {
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP
+                )
+                if (!prefillQuery.isNullOrBlank()) {
+                    putExtra(JarvisAssistActivity.EXTRA_PREFILL_QUERY, prefillQuery)
+                }
+            }
+            startActivity(assistIntent)
+        }.onFailure { err ->
+            Log.w(TAG, "Could not launch JarvisAssistActivity", err)
         }
     }
 
@@ -287,11 +409,6 @@ class JarvisVoiceService : Service() {
             PackageManager.PERMISSION_GRANTED
         ) {
             _events.tryEmit(VoiceEvent.Error("Microphone permission is required for voice control."))
-            stopSelf()
-            return
-        }
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            _events.tryEmit(VoiceEvent.Error("Speech recognition service is unavailable on this device."))
             stopSelf()
             return
         }
@@ -304,11 +421,17 @@ class JarvisVoiceService : Service() {
         if (mode == VoiceListeningMode.ACTIVE_COMMAND) {
             stopWakeMonitor()
             requestTransientSpeechFocus()
-            mainHandler.post(startRecognizerRunnable)
+            if (SpeechRecognizer.isRecognitionAvailable(this)) {
+                mainHandler.post(startRecognizerRunnable)
+            } else {
+                startVoskCommandFallback()
+            }
         } else if (mode == VoiceListeningMode.WAKE_WORD_STANDBY) {
+            pausedForAssistSheet = false
             abandonTransientSpeechFocus()
             cancelRecognizer()
-            startOfflineWakeWordMonitor(initialCooldownMs = 250L)
+            acquireStandbyWakeLock()
+            startOfflineWakeWordMonitor(initialCooldownMs = 200L)
         }
     }
 
@@ -318,6 +441,7 @@ class JarvisVoiceService : Service() {
         _partialTranscript.value = ""
         _wakeWordSetupStatus.value = null
         _rmsLevel.value = 0f
+        releaseStandbyWakeLock()
         stopWakeMonitor()
         fallbackCommandJob?.cancel()
         fallbackCommandJob = null
@@ -429,106 +553,143 @@ class JarvisVoiceService : Service() {
                 return@launch
             }
 
-            var recorder: AudioRecord? = null
-            var recognizer: Recognizer? = null
             var detectedWake = false
+            val boostBuffer = ShortArray(2048)
 
-            try {
-                recognizer = manager.createWakeRecognizer(model)
-                recorder = createBestAudioRecord(sampleRate, maxOf(minBuf * 2, 8192))
-                if (recorder == null || recorder.state != AudioRecord.STATE_INITIALIZED) {
-                    Log.w(TAG, "AudioRecord failed to initialize.")
-                    recorder?.release()
+            // Self-healing monitor loop: automatically recovers & flips AudioSource if OEM pauses mic
+            while (isActive && currentMode == VoiceListeningMode.WAKE_WORD_STANDBY && !isRecognizerActive && !pausedForAssistSheet) {
+                var recorder: AudioRecord? = null
+                var recognizer: Recognizer? = null
+                var switchAudioSourceAndRetry = false
+
+                try {
+                    recognizer = manager.createWakeRecognizer(model)
+                    recorder = createBestAudioRecord(sampleRate, maxOf(minBuf * 2, 8192))
+                    if (recorder == null || recorder.state != AudioRecord.STATE_INITIALIZED) {
+                        Log.w(TAG, "AudioRecord failed to initialize; retrying alternate source...")
+                        recorder?.release()
+                        preferMicSource = !preferMicSource
+                        delay(1200L)
+                        continue
+                    }
+
+                    recorder.startRecording()
+                    val buffer = ShortArray(2048) // ~128ms chunks
+                    var wasAssistantSpeaking = false
+                    var lastResetElapsed = SystemClock.elapsedRealtime()
+                    var consecutiveZeroChunks = 0
+                    var notifiedZeroMic = false
+
+                    while (isActive && currentMode == VoiceListeningMode.WAKE_WORD_STANDBY && !isRecognizerActive && !pausedForAssistSheet) {
+                        val read = recorder.read(buffer, 0, buffer.size)
+                        if (read <= 0) {
+                            consecutiveZeroChunks++
+                            if (consecutiveZeroChunks >= 25) {
+                                switchAudioSourceAndRetry = true
+                                break
+                            }
+                            delay(40L)
+                            continue
+                        }
+
+                        var sumSq = 0.0
+                        for (i in 0 until read) {
+                            val s = buffer[i].toDouble()
+                            sumSq += s * s
+                        }
+                        val rms = sqrt(sumSq / read)
+                        _rmsLevel.value = ((rms - 80.0) / 1600.0).toFloat().coerceIn(0f, 1f)
+
+                        if (rms < 0.5) {
+                            consecutiveZeroChunks++
+                            if (consecutiveZeroChunks == 24) {
+                                // Try switching between MIC and VOICE_RECOGNITION if background audio became silent
+                                preferMicSource = !preferMicSource
+                                switchAudioSourceAndRetry = true
+                                break
+                            }
+                            if (consecutiveZeroChunks >= 48 && !notifiedZeroMic) {
+                                notifiedZeroMic = true
+                                Log.w(TAG, "Background mic delivering zeros (mic paused by OEM/call)")
+                                updateNotification("Mic paused by system — tap Assist shortcut")
+                            }
+                        } else {
+                            if (notifiedZeroMic) {
+                                notifiedZeroMic = false
+                                updateNotification("Standby: Say \"Hey JARVIS\"")
+                            }
+                            consecutiveZeroChunks = 0
+                        }
+
+                        // Pause Vosk decoding while JARVIS is speaking via TTS so it never self-triggers
+                        if (isAssistantSpeaking) {
+                            wasAssistantSpeaking = true
+                            continue
+                        } else if (wasAssistantSpeaking) {
+                            wasAssistantSpeaking = false
+                            lastResetElapsed = SystemClock.elapsedRealtime()
+                            runCatching { recognizer.reset() }
+                        }
+
+                        // Periodically reset decoder window so background video audio never bloats partialResult
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - lastResetElapsed >= 14_000L) {
+                            lastResetElapsed = now
+                            runCatching { recognizer.reset() }
+                        }
+
+                        // Apply gentle adaptive gain boost for conversational distance
+                        val audioInput = applyAdaptiveSoftGain(buffer, boostBuffer, read, rms)
+                        val isFinal = recognizer.acceptWaveForm(audioInput, read)
+                        val json = if (isFinal) recognizer.result else recognizer.partialResult
+                        val hit = manager.extractWakePhrase(json, isFinal = isFinal)
+                        if (hit != null) {
+                            Log.i(TAG, "Offline Vosk detected wake phrase: '$hit'")
+                            detectedWake = true
+                            break
+                        }
+                    }
+                } catch (se: SecurityException) {
+                    Log.e(TAG, "Microphone permission denied for wake listener", se)
+                    _events.tryEmit(VoiceEvent.Error("Microphone permission is required for voice control."))
                     return@launch
+                } catch (e: Exception) {
+                    Log.w(TAG, "Offline wake loop interrupted; recovering", e)
+                    switchAudioSourceAndRetry = true
+                } finally {
+                    _rmsLevel.value = 0f
+                    runCatching {
+                        recorder?.stop()
+                        recorder?.release()
+                    }
+                    runCatching { recognizer?.close() }
                 }
 
-                recorder.startRecording()
-                val buffer = ShortArray(2048) // ~128ms chunks
-                var wasAssistantSpeaking = false
-                var lastResetElapsed = SystemClock.elapsedRealtime()
-                var consecutiveZeroChunks = 0
-                var notifiedZeroMic = false
-
-                while (isActive && currentMode == VoiceListeningMode.WAKE_WORD_STANDBY && !isRecognizerActive) {
-                    val read = recorder.read(buffer, 0, buffer.size)
-                    if (read <= 0) {
-                        delay(40L)
-                        continue
-                    }
-
-                    // Keep waveform gently responsive while silent in standby
-                    var sumSq = 0.0
-                    for (i in 0 until read) {
-                        val s = buffer[i].toDouble()
-                        sumSq += s * s
-                    }
-                    val rms = sqrt(sumSq / read)
-                    _rmsLevel.value = ((rms - 100.0) / 1800.0).toFloat().coerceIn(0f, 1f)
-
-                    if (rms < 0.5) {
-                        consecutiveZeroChunks++
-                        if (consecutiveZeroChunks >= 40 && !notifiedZeroMic) {
-                            notifiedZeroMic = true
-                            Log.w(TAG, "Background mic delivering zeros (mic muted by system/another call)")
-                            updateNotification("Mic paused by system — tap floating J orb")
-                        }
-                    } else {
-                        if (notifiedZeroMic) {
-                            notifiedZeroMic = false
-                            updateNotification("Standby: Say \"Hey JARVIS\"")
-                        }
-                        consecutiveZeroChunks = 0
-                    }
-
-                    // Pause Vosk decoding while JARVIS is speaking via TTS so it never self-triggers
-                    if (isAssistantSpeaking) {
-                        wasAssistantSpeaking = true
-                        continue
-                    } else if (wasAssistantSpeaking) {
-                        wasAssistantSpeaking = false
-                        lastResetElapsed = SystemClock.elapsedRealtime()
-                        runCatching { recognizer.reset() }
-                    }
-
-                    // Periodically reset decoder window so background video audio never bloats partialResult
-                    val now = SystemClock.elapsedRealtime()
-                    if (now - lastResetElapsed >= 14_000L) {
-                        lastResetElapsed = now
-                        runCatching { recognizer.reset() }
-                    }
-
-                    val isFinal = recognizer.acceptWaveForm(buffer, read)
-                    val json = if (isFinal) recognizer.result else recognizer.partialResult
-                    val hit = manager.extractWakePhrase(json, isFinal = isFinal)
-                    if (hit != null) {
-                        Log.i(TAG, "Offline Vosk detected wake phrase: '$hit'")
-                        detectedWake = true
-                        break
-                    }
-                }
-            } catch (se: SecurityException) {
-                Log.e(TAG, "Microphone permission denied for wake listener", se)
-                _events.tryEmit(VoiceEvent.Error("Microphone permission is required for voice control."))
-                return@launch
-            } catch (e: Exception) {
-                Log.w(TAG, "Offline wake loop interrupted", e)
-            } finally {
-                _rmsLevel.value = 0f
-                runCatching {
-                    recorder?.stop()
-                    recorder?.release()
-                }
-                runCatching { recognizer?.close() }
+                if (detectedWake) break
+                if (!switchAudioSourceAndRetry) break
+                delay(900L)
             }
 
-            if (detectedWake && isActive && currentMode == VoiceListeningMode.WAKE_WORD_STANDBY && !isRecognizerActive) {
+            if (detectedWake && isActive && currentMode == VoiceListeningMode.WAKE_WORD_STANDBY && !isRecognizerActive && !pausedForAssistSheet) {
                 // Pause/duck Instagram/YouTube audio & give audio HAL 180ms to release AudioRecord
                 requestTransientSpeechFocus()
                 delay(180L)
-                currentMode = VoiceListeningMode.ACTIVE_COMMAND
-                _listeningMode.value = VoiceListeningMode.ACTIVE_COMMAND
                 _events.tryEmit(VoiceEvent.WakeWordTriggered)
                 updateNotification("Yes Sir, listening...")
+
+                // Lock screen OR missing overlay permission -> pop Gemini-style JarvisAssistActivity directly!
+                val useAssistActivity = isDeviceLockedOrScreenOff() ||
+                    (!isAppInForeground && overlayManager?.canDrawOverlays() != true)
+
+                if (useAssistActivity) {
+                    mainHandler.post {
+                        launchGeminiAssistSheet()
+                    }
+                    return@launch
+                }
+
+                currentMode = VoiceListeningMode.ACTIVE_COMMAND
+                _listeningMode.value = VoiceListeningMode.ACTIVE_COMMAND
                 mainHandler.post {
                     if (!isAppInForeground) {
                         mainHandler.removeCallbacks(autoCollapseRunnable)
@@ -539,18 +700,44 @@ class JarvisVoiceService : Service() {
                             accentHex = "#00E5FF"
                         )
                     }
-                    startRecognizerOnce()
+                    if (SpeechRecognizer.isRecognitionAvailable(this@JarvisVoiceService)) {
+                        startRecognizerOnce()
+                    } else {
+                        startVoskCommandFallback()
+                    }
                 }
             }
         }
     }
 
+    private fun applyAdaptiveSoftGain(
+        source: ShortArray,
+        scratch: ShortArray,
+        length: Int,
+        rms: Double
+    ): ShortArray {
+        if (rms < 20.0 || rms >= 1500.0) return source
+        val gain = (2000.0 / rms).coerceIn(1.2, 4.0)
+        for (i in 0 until length) {
+            val boosted = (source[i] * gain).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+            scratch[i] = boosted.toShort()
+        }
+        return scratch
+    }
+
     @SuppressLint("MissingPermission")
     private fun createBestAudioRecord(sampleRate: Int, bufferSize: Int): AudioRecord? {
-        val sources = intArrayOf(
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            MediaRecorder.AudioSource.MIC
-        )
+        val sources = if (preferMicSource) {
+            intArrayOf(
+                MediaRecorder.AudioSource.MIC,
+                MediaRecorder.AudioSource.VOICE_RECOGNITION
+            )
+        } else {
+            intArrayOf(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                MediaRecorder.AudioSource.MIC
+            )
+        }
         for (src in sources) {
             val rec = runCatching {
                 AudioRecord(
@@ -873,9 +1060,11 @@ class JarvisVoiceService : Service() {
                 }
                 recorder.startRecording()
                 val buf = ShortArray(2048)
+                val boostBuf = ShortArray(2048)
                 val startMs = SystemClock.elapsedRealtime()
                 var lastSpeechMs = startMs
                 var heardAnySpeech = false
+                var zeroChunks = 0
 
                 while (isActive && SystemClock.elapsedRealtime() - startMs < 5500L) {
                     val read = recorder.read(buf, 0, buf.size)
@@ -889,13 +1078,24 @@ class JarvisVoiceService : Service() {
                         sumSq += s * s
                     }
                     val rms = sqrt(sumSq / read)
-                    _rmsLevel.value = ((rms - 100.0) / 1800.0).toFloat().coerceIn(0f, 1f)
-                    if (rms > 240.0) {
+                    _rmsLevel.value = ((rms - 80.0) / 1600.0).toFloat().coerceIn(0f, 1f)
+                    if (rms < 0.5) {
+                        zeroChunks++
+                        if (zeroChunks >= 18) {
+                            // OEM silenced background AudioRecord; switch to foreground translucent sheet cleanly
+                            mainHandler.post { launchGeminiAssistSheet() }
+                            return@launch
+                        }
+                    } else {
+                        zeroChunks = 0
+                    }
+                    if (rms > 140.0) {
                         heardAnySpeech = true
                         lastSpeechMs = SystemClock.elapsedRealtime()
                     }
 
-                    val isFinal = recognizer.acceptWaveForm(buf, read)
+                    val boosted = applyAdaptiveSoftGain(buf, boostBuf, read, rms)
+                    val isFinal = recognizer.acceptWaveForm(boosted, read)
                     val txt = manager.extractSpokenCommandText(
                         if (isFinal) recognizer.result else recognizer.partialResult,
                         isFinal = isFinal
@@ -904,7 +1104,7 @@ class JarvisVoiceService : Service() {
                         finalCommand = txt
                         if (!isAppInForeground) {
                             overlayManager?.updateCardIfExpanded(
-                                status = "LISTENING (OFFLINE)",
+                                status = "LISTENING",
                                 query = txt,
                                 reply = null,
                                 accentHex = "#00E5FF"
@@ -1019,6 +1219,8 @@ class JarvisVoiceService : Service() {
         const val ACTION_UPDATE_FOREGROUND_STATE = "com.example.voice.UPDATE_FOREGROUND_STATE"
         const val ACTION_UPDATE_OVERLAY = "com.example.voice.UPDATE_OVERLAY"
         const val ACTION_COLLAPSE_OVERLAY = "com.example.voice.COLLAPSE_OVERLAY"
+        const val ACTION_PAUSE_FOR_ASSIST = "com.example.voice.PAUSE_FOR_ASSIST"
+        const val ACTION_RESUME_WAKE_WORD = "com.example.voice.RESUME_WAKE_WORD"
 
         const val EXTRA_LANGUAGE_TAG = "extra_language_tag"
         const val EXTRA_IN_FOREGROUND = "extra_in_foreground"
@@ -1146,6 +1348,29 @@ class JarvisVoiceService : Service() {
                 .putBoolean(PREF_SHOW_IDLE_BUBBLE, enabled)
                 .apply()
             collapseOverlayNow(context)
+        }
+
+        fun pauseForAssistSheet(context: Context) {
+            if (_listeningMode.value == VoiceListeningMode.OFF && !keepWakeWordActive) return
+            runCatching {
+                context.startService(Intent(context, JarvisVoiceService::class.java).apply {
+                    action = ACTION_PAUSE_FOR_ASSIST
+                })
+            }
+        }
+
+        fun resumeWakeWordAfterAssistSheet(context: Context) {
+            if (!keepWakeWordActive) return
+            runCatching {
+                val intent = Intent(context, JarvisVoiceService::class.java).apply {
+                    action = ACTION_RESUME_WAKE_WORD
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            }
         }
     }
 }

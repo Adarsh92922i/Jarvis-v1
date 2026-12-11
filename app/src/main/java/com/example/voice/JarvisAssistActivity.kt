@@ -3,12 +3,14 @@ package com.example.voice
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.core.RepeatMode
@@ -29,6 +31,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -38,17 +41,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -68,9 +74,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import com.example.MainActivity
+import com.example.ai.JarvisAiEngine
+import com.example.ai.StreamChunkEvent
+import com.example.ai.WebToolsService
+import com.example.data.model.AiModelMode
+import com.example.data.model.LanguageMode
 import com.example.device.DeviceActionController
 import com.example.device.DeviceActionResult
+import com.example.ui.theme.AlertCrimson
 import com.example.ui.theme.BorderCyan
 import com.example.ui.theme.CyanGlow
 import com.example.ui.theme.DeepNavy
@@ -81,33 +95,48 @@ import com.example.ui.theme.SurfaceNavy
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.VioletAura
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 /**
- * Gemini-style Android Digital Assistant Sheet (triggered via ACTION_ASSIST / Home or Power gesture).
- * Floats cleanly over Instagram, YouTube, or any app, runs Reels/Shorts scroll or photo click in place,
- * or forwards full AI questions seamlessly.
+ * Gemini-style translucent Assistant Sheet for Android.
+ * Works seamlessly over the Home Screen, other apps (Instagram, YouTube),
+ * and directly on the Lock Screen when woken by "Hey JARVIS" or Default Assistant gesture.
  */
 class JarvisAssistActivity : ComponentActivity() {
 
     private var speechRecognizer: SpeechRecognizer? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var deviceController: DeviceActionController
+    private val aiEngine by lazy { JarvisAiEngine() }
+    private val webTools by lazy { WebToolsService() }
+    private lateinit var ttsManager: JarvisTtsManager
+    private var queryJob: Job? = null
 
     private var transcriptState = mutableStateOf("")
+    private var replyState = mutableStateOf("")
     private var statusState = mutableStateOf("Listening...")
     private var isListeningState = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        configureLockScreenBehavior()
         super.onCreate(savedInstanceState)
+
         deviceController = DeviceActionController(applicationContext)
+        ttsManager = JarvisTtsManager(applicationContext)
+        JarvisVoiceService.pauseForAssistSheet(applicationContext)
 
         setContent {
             JarvisTheme {
+                val isSpeaking by ttsManager.isSpeaking.collectAsStateWithLifecycle()
                 GeminiAssistSheet(
                     status = statusState.value,
                     transcript = transcriptState.value,
+                    reply = replyState.value,
                     isListening = isListeningState.value,
+                    isSpeaking = isSpeaking,
                     onStartMic = { beginAssistListening() },
+                    onStopSpeaking = { ttsManager.stop() },
                     onSubmitCommand = { cmd -> executeCommand(cmd) },
                     onOpenFullApp = {
                         startActivity(
@@ -122,16 +151,53 @@ class JarvisAssistActivity : ComponentActivity() {
             }
         }
 
-        beginAssistListening()
+        handleAssistIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        JarvisVoiceService.pauseForAssistSheet(applicationContext)
+        handleAssistIntent(intent)
     }
 
     override fun onDestroy() {
-        super.onDestroy()
+        queryJob?.cancel()
         runCatching { speechRecognizer?.destroy() }
         speechRecognizer = null
+        ttsManager.shutdown()
+        JarvisVoiceService.resumeWakeWordAfterAssistSheet(applicationContext)
+        super.onDestroy()
+    }
+
+    private fun configureLockScreenBehavior() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            )
+        }
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    private fun handleAssistIntent(launchIntent: Intent?) {
+        val prefillQuery = launchIntent?.getStringExtra(EXTRA_PREFILL_QUERY)?.trim()
+        if (!prefillQuery.isNullOrBlank()) {
+            transcriptState.value = prefillQuery
+            executeCommand(prefillQuery)
+        } else {
+            beginAssistListening()
+        }
     }
 
     private fun beginAssistListening() {
+        ttsManager.stop()
+        queryJob?.cancel()
+
         val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         if (!hasMic || !SpeechRecognizer.isRecognitionAvailable(this)) {
@@ -189,12 +255,19 @@ class JarvisAssistActivity : ComponentActivity() {
     }
 
     private fun executeCommand(rawText: String) {
-        val lower = rawText.trim().lowercase()
+        val cleaned = rawText.replaceFirst(
+            Regex("^(?i)(?:hey|ok|okay|hi|hello)?\\s*(?:jarvis|jarvish|jarves|javis|gemini)[,\\s.!?]*"),
+            ""
+        ).trim().ifBlank { rawText.trim() }
+
+        transcriptState.value = cleaned
+        val lower = cleaned.lowercase()
         val isPrev = "previous" in lower || "prev" in lower || "scroll up" in lower || "swipe down" in lower || "pichla" in lower
         val isNext = !isPrev && ("scroll" in lower || "swipe" in lower || "next" in lower || "agla" in lower)
-        val isPause = "pause" in lower || "resume" in lower || "play" in lower
+        val isPause = "pause" in lower || "resume" in lower
         val isLike = "like" in lower
-        val isPhoto = "click photo" in lower || "take photo" in lower || "selfie" in lower || "photo click" in lower
+        val isPhoto = "click photo" in lower || "click a photo" in lower || "take photo" in lower ||
+            "take a photo" in lower || "selfie" in lower || "photo click" in lower || "photo khicho" in lower
 
         when {
             isPrev || isNext || isPause || isLike -> {
@@ -215,23 +288,119 @@ class JarvisAssistActivity : ComponentActivity() {
                 if (res is DeviceActionResult.Executed) {
                     finish()
                 } else {
-                    statusState.value = when (res) {
+                    statusState.value = "Camera"
+                    replyState.value = when (res) {
                         is DeviceActionResult.NeedsPermission -> res.message
                         is DeviceActionResult.Unavailable -> res.message
                         is DeviceActionResult.Executed -> res.message
                     }
                 }
             }
-            else -> {
-                startActivity(
-                    Intent(this, MainActivity::class.java).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                        putExtra(JarvisVoiceService.EXTRA_PENDING_VOICE_COMMAND, rawText)
+            else -> runGeminiInlineAnswer(cleaned)
+        }
+    }
+
+    private fun runGeminiInlineAnswer(prompt: String) {
+        queryJob?.cancel()
+        queryJob = lifecycleScope.launch {
+            statusState.value = "Thinking..."
+            replyState.value = ""
+            val decision = aiEngine.classifyIntent(prompt)
+
+            when (decision.intent) {
+                "open_instagram_reels" -> {
+                    deviceController.openInstagramReels()
+                    finish()
+                    return@launch
+                }
+                "open_youtube_shorts" -> {
+                    deviceController.openYouTubeShorts()
+                    finish()
+                    return@launch
+                }
+                "open_app" -> {
+                    val res = deviceController.openAppByName(decision.target.ifBlank { prompt })
+                    if (res is DeviceActionResult.Executed) {
+                        finish()
+                    } else {
+                        statusState.value = "Apps"
+                        replyState.value = (res as? DeviceActionResult.Unavailable)?.message
+                            ?: (res as? DeviceActionResult.NeedsPermission)?.message
+                            ?: "Could not open app."
                     }
-                )
-                finish()
+                    return@launch
+                }
+                "open_camera" -> {
+                    deviceController.openCamera()
+                    finish()
+                    return@launch
+                }
+                "system_datetime" -> {
+                    val clock = aiEngine.formatCurrentSystemClockContext()
+                    statusState.value = "Done"
+                    replyState.value = clock
+                    ttsManager.speak(clock)
+                    return@launch
+                }
+                "generate_image" -> {
+                    startActivity(
+                        Intent(this@JarvisAssistActivity, MainActivity::class.java).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                            putExtra(JarvisVoiceService.EXTRA_PENDING_VOICE_COMMAND, prompt)
+                        }
+                    )
+                    finish()
+                    return@launch
+                }
+            }
+
+            val liveContext: String? = when (decision.intent) {
+                "live_weather" -> {
+                    statusState.value = "Checking weather..."
+                    webTools.fetchLiveWeather(decision.target).getOrNull()?.summaryContext
+                }
+                "live_search" -> {
+                    statusState.value = "Searching web..."
+                    webTools.searchWeb(decision.target.ifBlank { prompt }).getOrNull()?.summaryContext
+                }
+                else -> null
+            }
+
+            runCatching {
+                var finalAnswer = ""
+                aiEngine.streamChatReply(
+                    userPrompt = prompt,
+                    history = emptyList(),
+                    memories = emptyList(),
+                    userName = "Sir",
+                    languageMode = LanguageMode.HINGLISH,
+                    modelMode = AiModelMode.FAST,
+                    liveContext = liveContext
+                ).collect { ev ->
+                    when (ev) {
+                        is StreamChunkEvent.Delta -> {
+                            statusState.value = "JARVIS"
+                            replyState.value = ev.accumulatedText
+                        }
+                        is StreamChunkEvent.Completed -> {
+                            finalAnswer = ev.fullText
+                        }
+                    }
+                }
+                if (finalAnswer.isNotBlank()) {
+                    statusState.value = "Done"
+                    replyState.value = finalAnswer
+                    ttsManager.speak(finalAnswer)
+                }
+            }.onFailure { err ->
+                statusState.value = "Error"
+                replyState.value = err.localizedMessage ?: "Unable to connect right now."
             }
         }
+    }
+
+    companion object {
+        const val EXTRA_PREFILL_QUERY = "extra_prefill_query"
     }
 }
 
@@ -239,8 +408,11 @@ class JarvisAssistActivity : ComponentActivity() {
 private fun GeminiAssistSheet(
     status: String,
     transcript: String,
+    reply: String,
     isListening: Boolean,
+    isSpeaking: Boolean,
     onStartMic: () -> Unit,
+    onStopSpeaking: () -> Unit,
     onSubmitCommand: (String) -> Unit,
     onOpenFullApp: () -> Unit,
     onDismiss: () -> Unit
@@ -280,12 +452,11 @@ private fun GeminiAssistSheet(
             border = BorderStroke(1.dp, BorderCyan.copy(alpha = 0.7f))
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                // Gemini-like top glowing light bar
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(4.dp)
-                        .alpha(if (isListening) glowAlpha else 0.75f)
+                        .alpha(if (isListening) glowAlpha else 0.8f)
                         .background(
                             Brush.horizontalGradient(
                                 listOf(CyanGlow, ElectricBlue, VioletAura, CyanGlow)
@@ -307,6 +478,15 @@ private fun GeminiAssistSheet(
                             Text(status, style = MaterialTheme.typography.bodyMedium, color = CyanGlow)
                         }
                         Row {
+                            if (isSpeaking) {
+                                OutlinedButton(
+                                    onClick = onStopSpeaking,
+                                    border = BorderStroke(1.dp, AlertCrimson),
+                                    modifier = Modifier.padding(end = 6.dp)
+                                ) {
+                                    Icon(Icons.Filled.Stop, contentDescription = "Stop speaking", tint = AlertCrimson, modifier = Modifier.size(16.dp))
+                                }
+                            }
                             IconButton(onClick = onOpenFullApp, modifier = Modifier.size(36.dp)) {
                                 Icon(Icons.Filled.OpenInNew, contentDescription = "Open JARVIS App", tint = TextSecondary, modifier = Modifier.size(18.dp))
                             }
@@ -314,6 +494,19 @@ private fun GeminiAssistSheet(
                                 Icon(Icons.Filled.Close, contentDescription = "Dismiss", tint = TextSecondary, modifier = Modifier.size(18.dp))
                             }
                         }
+                    }
+
+                    if (reply.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = reply,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextPrimary,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 200.dp)
+                                .verticalScroll(rememberScrollState())
+                        )
                     }
 
                     Spacer(modifier = Modifier.height(10.dp))

@@ -38,6 +38,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CameraAlt
@@ -47,15 +48,12 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -64,6 +62,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -89,6 +88,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -340,9 +340,17 @@ fun AssistantScreen(
                         )
                     }
                     Text(
-                        text = "${profile.preferredLanguage} • ${orbState.label}",
+                        text = "${profile.preferredLanguage} • Tap to switch",
                         style = MaterialTheme.typography.labelSmall,
-                        color = TextSecondary
+                        color = TextSecondary,
+                        modifier = Modifier.clickable {
+                            val entries = LanguageMode.entries
+                            val idx = entries.indexOfFirst {
+                                it.displayName.equals(profile.preferredLanguage, ignoreCase = true)
+                            }.coerceAtLeast(0)
+                            val next = entries[(idx + 1) % entries.size]
+                            viewModel.updateProfileSettings(preferredLanguage = next.displayName)
+                        }
                     )
                 }
             }
@@ -760,59 +768,33 @@ fun AssistantScreen(
             }
         }
 
-        // Quick Studio & Language Row
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(bottom = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            AssistChip(
-                onClick = { showImageStudio = true },
-                label = { Text("Image Gen", style = MaterialTheme.typography.labelSmall) },
-                leadingIcon = { Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp), tint = CyanGlow) },
-                colors = AssistChipDefaults.assistChipColors(containerColor = SurfaceNavy, labelColor = TextPrimary),
-                modifier = Modifier.testTag("open_image_studio_chip")
-            )
-            AssistChip(
-                onClick = { showVideoStudio = true },
-                label = { Text("Video Gen", style = MaterialTheme.typography.labelSmall) },
-                leadingIcon = { Icon(Icons.Filled.Videocam, contentDescription = null, modifier = Modifier.size(16.dp), tint = VioletAura) },
-                colors = AssistChipDefaults.assistChipColors(containerColor = SurfaceNavy, labelColor = TextPrimary),
-                modifier = Modifier.testTag("open_video_studio_chip")
-            )
-            LanguageMode.entries.forEach { lang ->
-                val selected = profile.preferredLanguage.equals(lang.displayName, ignoreCase = true)
-                FilterChip(
-                    selected = selected,
-                    onClick = { viewModel.updateProfileSettings(preferredLanguage = lang.displayName) },
-                    label = { Text(lang.displayName, style = MaterialTheme.typography.labelSmall) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = ElectricBlue.copy(alpha = 0.35f),
-                        selectedLabelColor = CyanGlow
-                    )
-                )
-            }
-        }
-
-        // Gemini-Style Floating Pill Composer
+        // Clean Gemini-Style Glowing Floating Pill Composer (Unified + menu keeps bottom clutter-free)
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(bottom = 8.dp),
-            shape = RoundedCornerShape(28.dp),
-            color = SurfaceNavy.copy(alpha = 0.94f),
+            shape = RoundedCornerShape(30.dp),
+            color = Color(0xE60B1124),
             border = BorderStroke(
-                width = 1.dp,
-                color = if (listeningMode == VoiceListeningMode.ACTIVE_COMMAND) CyanGlow else BorderSubtle
+                width = if (listeningMode == VoiceListeningMode.ACTIVE_COMMAND) 1.5.dp else 1.dp,
+                brush = Brush.horizontalGradient(
+                    if (listeningMode == VoiceListeningMode.ACTIVE_COMMAND) {
+                        listOf(CyanGlow, VioletAura, CyanGlow)
+                    } else {
+                        listOf(
+                            CyanGlow.copy(alpha = 0.55f),
+                            ElectricBlue.copy(alpha = 0.45f),
+                            VioletAura.copy(alpha = 0.55f)
+                        )
+                    }
+                )
             ),
-            tonalElevation = 6.dp
+            tonalElevation = 8.dp
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box {
@@ -820,7 +802,7 @@ fun AssistantScreen(
                         onClick = { showMediaMenu = true },
                         modifier = Modifier.testTag("attach_image_button")
                     ) {
-                        Icon(Icons.Filled.Image, contentDescription = "Upload image", tint = CyanGlow)
+                        Icon(Icons.Filled.Add, contentDescription = "Tools and upload", tint = CyanGlow)
                     }
                     DropdownMenu(
                         expanded = showMediaMenu,
@@ -860,6 +842,25 @@ fun AssistantScreen(
                                 showMediaMenu = false
                                 filePickerLauncher.launch(arrayOf("image/*"))
                             }
+                        )
+                        HorizontalDivider(color = BorderSubtle)
+                        DropdownMenuItem(
+                            text = { Text("AI Image Studio", color = CyanGlow) },
+                            leadingIcon = { Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = CyanGlow) },
+                            onClick = {
+                                showMediaMenu = false
+                                showImageStudio = true
+                            },
+                            modifier = Modifier.testTag("open_image_studio_chip")
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Video Concept Keyframe", color = VioletAura) },
+                            leadingIcon = { Icon(Icons.Filled.Videocam, contentDescription = null, tint = VioletAura) },
+                            onClick = {
+                                showMediaMenu = false
+                                showVideoStudio = true
+                            },
+                            modifier = Modifier.testTag("open_video_studio_chip")
                         )
                     }
                 }
@@ -903,12 +904,12 @@ fun AssistantScreen(
                 Spacer(modifier = Modifier.width(4.dp))
 
                 if (inputText.isNotBlank() || attachments.isNotEmpty()) {
-                    Surface(
-                        shape = CircleShape,
-                        color = CyanGlow,
+                    Box(
+                        contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .size(44.dp)
                             .clip(CircleShape)
+                            .background(Brush.linearGradient(listOf(CyanGlow, ElectricBlue)))
                             .clickable {
                                 viewModel.sendMessage(inputText)
                                 inputText = ""
@@ -919,16 +920,24 @@ fun AssistantScreen(
                             Icons.AutoMirrored.Filled.Send,
                             contentDescription = "Send message",
                             tint = ObsidianBlack,
-                            modifier = Modifier.padding(11.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 } else {
-                    Surface(
-                        shape = CircleShape,
-                        color = if (listeningMode == VoiceListeningMode.ACTIVE_COMMAND) AlertCrimson else ElectricBlue,
+                    Box(
+                        contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .size(44.dp)
                             .clip(CircleShape)
+                            .background(
+                                Brush.linearGradient(
+                                    if (listeningMode == VoiceListeningMode.ACTIVE_COMMAND) {
+                                        listOf(AlertCrimson, VioletAura)
+                                    } else {
+                                        listOf(ElectricBlue, VioletAura)
+                                    }
+                                )
+                            )
                             .clickable { triggerVoiceCommand() }
                             .testTag("voice_mic_button")
                     ) {
@@ -936,7 +945,7 @@ fun AssistantScreen(
                             Icons.Filled.Mic,
                             contentDescription = "Speak to JARVIS",
                             tint = TextPrimary,
-                            modifier = Modifier.padding(11.dp)
+                            modifier = Modifier.size(21.dp)
                         )
                     }
                 }
@@ -1001,22 +1010,38 @@ private fun EmptyAssistantWelcome(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 6.dp),
+            .padding(horizontal = 8.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        JarvisOrb(
-            orbState = orbState,
-            audioLevel = micRms,
-            speakingEnergy = speakingEnergy,
-            onClick = onTapOrb,
-            orbSize = 92.dp
-        )
-        Spacer(modifier = Modifier.height(14.dp))
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.drawBehind {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            CyanGlow.copy(alpha = 0.24f),
+                            VioletAura.copy(alpha = 0.14f),
+                            Color.Transparent
+                        )
+                    ),
+                    radius = size.minDimension * 0.85f
+                )
+            }
+        ) {
+            JarvisOrb(
+                orbState = orbState,
+                audioLevel = micRms,
+                speakingEnergy = speakingEnergy,
+                onClick = onTapOrb,
+                orbSize = 104.dp
+            )
+        }
+        Spacer(modifier = Modifier.height(16.dp))
         Text(
             text = "Hello, $userName",
             style = MaterialTheme.typography.headlineMedium.copy(
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.Bold,
                 brush = Brush.horizontalGradient(
                     listOf(CyanGlow, ElectricBlue, VioletAura)
                 )
@@ -1025,40 +1050,55 @@ private fun EmptyAssistantWelcome(
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "Say \"Hey JARVIS\" anywhere — even over Instagram Reels or YouTube Shorts.",
+            text = "How can I assist you today?",
             style = MaterialTheme.typography.bodyMedium,
             color = TextSecondary,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(horizontal = 16.dp)
+            textAlign = TextAlign.Center
         )
-        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(modifier = Modifier.height(22.dp))
 
         val quickCommands = listOf(
-            "Scroll Instagram Reels",
-            "Scroll YouTube Shorts",
-            "Click a photo",
-            "What's the weather in Mumbai right now?",
-            "Generate a futuristic sparrow image",
-            "Play 2048"
+            "Scroll Reels" to "Scroll Instagram Reels",
+            "Scroll Shorts" to "Scroll YouTube Shorts",
+            "Click Photo" to "Click a photo",
+            "Live Weather" to "What's the weather in Mumbai right now?",
+            "AI Artwork" to "Generate a futuristic sparrow image",
+            "Play 2048" to "Play 2048"
         )
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            quickCommands.forEach { cmd ->
+            quickCommands.forEach { (title, cmd) ->
                 Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = SurfaceNavy.copy(alpha = 0.85f),
-                    border = BorderStroke(1.dp, BorderSubtle),
+                    shape = RoundedCornerShape(22.dp),
+                    color = Color(0xCC0E162B),
+                    border = BorderStroke(
+                        width = 0.8.dp,
+                        brush = Brush.horizontalGradient(
+                            listOf(CyanGlow.copy(alpha = 0.42f), VioletAura.copy(alpha = 0.42f))
+                        )
+                    ),
                     modifier = Modifier.clickable { onQuickPrompt(cmd) }
                 ) {
-                    Text(
-                        text = cmd,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = TextPrimary,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            Icons.Filled.AutoAwesome,
+                            contentDescription = null,
+                            tint = CyanGlow,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = TextPrimary
+                        )
+                    }
                 }
             }
         }
@@ -1085,27 +1125,62 @@ private fun ChatMessageBubble(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
     ) {
-        Surface(
-            modifier = Modifier.widthIn(max = 330.dp),
-            shape = RoundedCornerShape(
-                topStart = 18.dp,
-                topEnd = 18.dp,
-                bottomStart = if (isUser) 18.dp else 4.dp,
-                bottomEnd = if (isUser) 4.dp else 18.dp
-            ),
-            color = if (isUser) ElectricBlue.copy(alpha = 0.34f) else GlassSurfaceElevated,
-            border = BorderStroke(
-                width = 1.dp,
-                color = if (isUser) ElectricBlue.copy(alpha = 0.65f) else BorderCyan.copy(alpha = 0.5f)
-            )
-        ) {
-            Column(modifier = Modifier.padding(12.dp)) {
-                if (!message.actionTag.isNullOrBlank()) {
-                    TelemetryBadge(
-                        label = message.actionTag,
-                        dotColor = if ("ERROR" in message.actionTag) AlertCrimson else CyanGlow,
-                        modifier = Modifier.padding(bottom = 6.dp)
+        if (isUser) {
+            Surface(
+                modifier = Modifier.widthIn(max = 310.dp),
+                shape = RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp),
+                color = Color(0xFF18264A),
+                border = BorderStroke(0.75.dp, ElectricBlue.copy(alpha = 0.45f))
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    if (bitmap != null) {
+                        Image(
+                            bitmap = bitmap.asImageBitmap(),
+                            contentDescription = message.content,
+                            contentScale = ContentScale.FillWidth,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                    }
+                    Text(
+                        text = message.content,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = TextPrimary
                     )
+                }
+            }
+        } else {
+            // Clean Gemini-style borderless editorial reply with glowing sparkle header
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 4.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(bottom = 4.dp)
+                ) {
+                    Icon(
+                        Icons.Filled.AutoAwesome,
+                        contentDescription = null,
+                        tint = CyanGlow,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = "JARVIS",
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            brush = Brush.horizontalGradient(listOf(CyanGlow, VioletAura))
+                        )
+                    )
+                    if (!message.actionTag.isNullOrBlank()) {
+                        TelemetryBadge(
+                            label = message.actionTag,
+                            dotColor = if ("ERROR" in message.actionTag) AlertCrimson else CyanGlow
+                        )
+                    }
                 }
 
                 if (bitmap != null) {
@@ -1115,34 +1190,31 @@ private fun ChatMessageBubble(
                         contentScale = ContentScale.FillWidth,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(18.dp))
                     )
-                    if (!isUser) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp, bottom = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { onSaveImage(bitmap) },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                         ) {
-                            OutlinedButton(
-                                onClick = { onSaveImage(bitmap) },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                            ) {
-                                Icon(Icons.Filled.Download, contentDescription = "Save image", modifier = Modifier.size(16.dp), tint = CyanGlow)
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Save", style = MaterialTheme.typography.labelSmall, color = CyanGlow)
-                            }
-                            OutlinedButton(
-                                onClick = { onShareImage(bitmap) },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                            ) {
-                                Icon(Icons.Filled.Share, contentDescription = "Share image", modifier = Modifier.size(16.dp), tint = CyanGlow)
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Share", style = MaterialTheme.typography.labelSmall, color = CyanGlow)
-                            }
+                            Icon(Icons.Filled.Download, contentDescription = "Save image", modifier = Modifier.size(16.dp), tint = CyanGlow)
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Save", style = MaterialTheme.typography.labelSmall, color = CyanGlow)
+                        }
+                        OutlinedButton(
+                            onClick = { onShareImage(bitmap) },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                        ) {
+                            Icon(Icons.Filled.Share, contentDescription = "Share image", modifier = Modifier.size(16.dp), tint = CyanGlow)
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Share", style = MaterialTheme.typography.labelSmall, color = CyanGlow)
                         }
                     }
-                    Spacer(modifier = Modifier.height(6.dp))
                 }
 
                 Text(
@@ -1154,7 +1226,7 @@ private fun ChatMessageBubble(
                 if (message.sources.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "LIVE SOURCES:",
+                        text = "LIVE SOURCES",
                         style = MaterialTheme.typography.labelSmall,
                         color = CyanGlow
                     )

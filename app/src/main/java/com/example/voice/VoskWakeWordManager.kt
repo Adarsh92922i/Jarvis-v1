@@ -81,6 +81,10 @@ class VoskWakeWordManager(context: Context) {
     }
 
     companion object {
+        private val GREETING_PREFIXES = setOf(
+            "hey", "ok", "okay", "hi", "hello", "yo", "a", "o", "suno", "listen"
+        )
+
         private val DIRECT_WAKE_PHRASES = listOf(
             "hey jarvis",
             "ok jarvis",
@@ -90,22 +94,45 @@ class VoskWakeWordManager(context: Context) {
             "hey jar vis",
             "ok jar vis",
             "hi jar vis",
+            "hey jar was",
+            "ok jar was",
+            "hi jar was",
+            "hey jar is",
+            "ok jar is",
+            "hi jar is",
+            "hey jar wish",
+            "hey jar this",
+            "hey job is",
             "hey javis",
             "hey jarvish",
             "hey jarves",
+            "hey jervis",
             "hey garvis",
             "hey charvis",
+            "hey chavis",
+            "hey darvis",
+            "hey tarvis",
+            "hey harvis",
             "hey jarvus",
             "hey jarwis",
-            "a jarvis",
+            "hey javed",
+            "hey drivers",
+            "hey harvest",
             "hey service",
             "ok service",
             "hey travis",
-            "hey charles"
+            "hey charles",
+            "hey gemini",
+            "ok gemini",
+            "okay gemini",
+            "hi gemini",
+            "hello gemini"
         )
 
         private val JARVIS_VARIANTS = setOf(
-            "jarvis", "jarvish", "jarves", "javis", "garvis", "charvis", "jarvus", "jarwis"
+            "jarvis", "jarvish", "jarves", "javis", "jervis", "garvis", "charvis",
+            "chavis", "darvis", "tarvis", "harvis", "sarvis", "marvis", "parvis",
+            "jarvus", "jarwis", "jarwas", "jaris", "jarwish", "jarthis"
         )
 
         fun matchWakePhraseText(rawText: String): String? {
@@ -119,17 +146,61 @@ class VoskWakeWordManager(context: Context) {
             DIRECT_WAKE_PHRASES.firstOrNull { it in text }?.let { return it }
 
             val tokens = text.split(' ').filter { it.isNotBlank() }
-            val tail = tokens.takeLast(3)
+            val tail = tokens.takeLast(4)
             if (tail.any { it in JARVIS_VARIANTS }) {
                 return "jarvis"
             }
             for (i in 0 until tail.size - 1) {
                 val joined = tail[i] + tail[i + 1]
-                if (joined in JARVIS_VARIANTS) {
+                if (joined in JARVIS_VARIANTS || isPhoneticJarvisMatch(joined)) {
                     return joined
                 }
             }
+            // Match single-token phonetic near-miss to "jarvis" (edit distance <= 2, len >= 5)
+            for (token in tail) {
+                if (isPhoneticJarvisMatch(token)) {
+                    return token
+                }
+            }
+            // Match "<greeting> <near-miss>" including Gemini or soft Vosk substitutions
+            for (i in 0 until tail.size - 1) {
+                if (tail[i] in GREETING_PREFIXES) {
+                    val next = tail[i + 1]
+                    if (editDistance(next, "gemini") <= 1 && next.length >= 5) {
+                        return "hey gemini"
+                    }
+                    if (editDistance(next, "jarvis") <= 2 && next.length >= 4) {
+                        return "hey $next"
+                    }
+                }
+            }
             return null
+        }
+
+        private fun isPhoneticJarvisMatch(token: String): Boolean {
+            if (token.length < 5 || token.length > 9) return false
+            if (token == "service" || token == "services" || token == "canvas" || token == "nervous") return false
+            val first = token.first()
+            if (first !in charArrayOf('j', 'g', 'c', 'd', 't', 'h')) return false
+            return editDistance(token, "jarvis") <= 2 || editDistance(token, "jervis") <= 1
+        }
+
+        private fun editDistance(a: String, b: String): Int {
+            val dp = IntArray(b.length + 1) { it }
+            for (i in 1..a.length) {
+                var prev = dp[0]
+                dp[0] = i
+                for (j in 1..b.length) {
+                    val temp = dp[j]
+                    dp[j] = if (a[i - 1] == b[j - 1]) {
+                        prev
+                    } else {
+                        1 + minOf(prev, dp[j], dp[j - 1])
+                    }
+                    prev = temp
+                }
+            }
+            return dp[b.length]
         }
     }
 

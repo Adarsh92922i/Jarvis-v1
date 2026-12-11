@@ -306,7 +306,7 @@ private fun JarvisMainShell(viewModel: JarvisViewModel) {
                     bottomBar = {
                         if (!useNavigationRail) {
                             NavigationBar(
-                                containerColor = DeepNavy.copy(alpha = 0.96f),
+                                containerColor = Color(0xEE060A17),
                                 contentColor = TextPrimary,
                                 windowInsets = WindowInsets.navigationBars
                             ) {
