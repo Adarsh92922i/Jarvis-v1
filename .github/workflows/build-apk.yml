@@ -19,8 +19,14 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Accept Android SDK licenses
+        run: |
+          SDK_MANAGER=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)
+          if [ -n "$SDK_MANAGER" ]; then
+            echo "Using sdkmanager: $SDK_MANAGER"
+            set +o pipefail
+            yes | "$SDK_MANAGER" --licenses
+          fi
 
       - name: Restore debug keystore for Firebase & Google Sign-In
         run: |
