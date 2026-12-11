@@ -118,6 +118,7 @@ class JarvisViewModel(
     val listeningMode: StateFlow<VoiceListeningMode> = JarvisVoiceService.listeningMode
     val micRmsLevel: StateFlow<Float> = JarvisVoiceService.rmsLevel
     val partialTranscript: StateFlow<String> = JarvisVoiceService.partialTranscript
+    val wakeWordSetupStatus: StateFlow<String?> = JarvisVoiceService.wakeWordSetupStatus
     val isSpeaking: StateFlow<Boolean> = ttsManager.isSpeaking
     val speakingEnergy: StateFlow<Float> = ttsManager.speakingEnergy
 
@@ -260,6 +261,11 @@ class JarvisViewModel(
                     }
                     is VoiceEvent.Error -> {
                         _errorBanner.value = event.message
+                        if (!JarvisVoiceService.keepWakeWordActive && currentProfile().wakeWordEnabled) {
+                            viewModelScope.launch {
+                                repository.updateUserProfile(currentUserId, wakeWordEnabled = false)
+                            }
+                        }
                     }
                 }
             }

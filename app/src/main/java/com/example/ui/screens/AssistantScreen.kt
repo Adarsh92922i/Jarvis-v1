@@ -151,6 +151,7 @@ fun AssistantScreen(
     val listeningMode by viewModel.listeningMode.collectAsStateWithLifecycle()
     val micRms by viewModel.micRmsLevel.collectAsStateWithLifecycle()
     val partialTranscript by viewModel.partialTranscript.collectAsStateWithLifecycle()
+    val wakeWordSetupStatus by viewModel.wakeWordSetupStatus.collectAsStateWithLifecycle()
     val isSpeaking by viewModel.isSpeaking.collectAsStateWithLifecycle()
     val speakingEnergy by viewModel.speakingEnergy.collectAsStateWithLifecycle()
     val isThinking by viewModel.isThinking.collectAsStateWithLifecycle()
@@ -353,6 +354,7 @@ fun AssistantScreen(
                     ) {
                         Text(
                             text = when {
+                                !wakeWordSetupStatus.isNullOrBlank() -> wakeWordSetupStatus.orEmpty()
                                 listeningMode == VoiceListeningMode.ACTIVE_COMMAND ->
                                     if (partialTranscript.isNotBlank()) "\"$partialTranscript\"" else "Listening for your command..."
                                 isSpeaking -> "Speaking... Tap orb or say \"Stop\""

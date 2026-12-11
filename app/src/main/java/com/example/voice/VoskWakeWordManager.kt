@@ -1,0 +1,217 @@
+package com.example.voice
+
+import android.content.Context
+import android.util.Log
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import org.vosk.Model
+import org.vosk.Recognizer
+import java.io.BufferedInputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.TimeUnit
+import java.util.zip.ZipInputStream
+
+private const val TAG = "VoskWakeWord"
+
+class VoskWakeWordManager(context: Context) {
+
+    private val appContext = context.applicationContext
+    private val modelDir = File(appContext.filesDir, "vosk_wake_model")
+    private val readyMarker = File(modelDir, ".ready")
+
+    @Volatile
+    private var cachedModel: Model? = null
+
+    private val client by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
+
+    fun isModelReady(): Boolean {
+        return readyMarker.exists() &&
+            File(modelDir, "am/final.mdl").exists() &&
+            File(modelDir, "conf/mfcc.conf").exists()
+    }
+
+    suspend fun ensureModelLoaded(onProgress: (Int) -> Unit): Result<Model> = withContext(Dispatchers.IO) {
+        cachedModel?.let { return@withContext Result.success(it) }
+
+        if (!isModelReady()) {
+            val downloadRes = downloadAndExtractFirstAvailableModel(onProgress)
+            if (downloadRes.isFailure) {
+                return@withContext Result.failure(
+                    downloadRes.exceptionOrNull()
+                        ?: IllegalStateException("Could not download offline wake-word core.")
+                )
+            }
+        }
+
+        runCatching {
+            val loaded = Model(modelDir.absolutePath)
+            cachedModel = loaded
+            loaded
+        }.onFailure { err ->
+            Log.e(TAG, "Failed to load Vosk model; clearing corrupted cache", err)
+            readyMarker.delete()
+        }
+    }
+
+    fun createWakeRecognizer(model: Model): Recognizer {
+        val grammar = JSONArray().apply {
+            put("hey jarvis")
+            put("ok jarvis")
+            put("hi jarvis")
+            put("hello jarvis")
+            put("jarvis")
+            put("service")
+            put("hey there")
+            put("[unk]")
+        }.toString()
+
+        return try {
+            Recognizer(model, 16000.0f, grammar)
+        } catch (e: Exception) {
+            Log.w(TAG, "Grammar mode unavailable for model; using full recognizer", e)
+            Recognizer(model, 16000.0f)
+        }
+    }
+
+    fun extractWakePhrase(jsonText: String, isFinal: Boolean): String? {
+        if (jsonText.isBlank()) return null
+        val text = runCatching {
+            val obj = JSONObject(jsonText)
+            if (isFinal) obj.optString("text") else obj.optString("partial")
+        }.getOrDefault("").lowercase().trim()
+
+        if (text.isBlank()) return null
+
+        val multiWordMatches = listOf("hey jarvis", "ok jarvis", "hi jarvis", "hello jarvis")
+        multiWordMatches.firstOrNull { it in text }?.let { return it }
+
+        if (isFinal) {
+            val tokens = text.split(Regex("\\s+")).filter { it.isNotBlank() }
+            if (tokens.size <= 2 && "jarvis" in tokens) {
+                return "jarvis"
+            }
+        }
+        return null
+    }
+
+    fun releaseModel() {
+        runCatching { cachedModel?.close() }
+        cachedModel = null
+    }
+
+    private fun downloadAndExtractFirstAvailableModel(onProgress: (Int) -> Unit): Result<Unit> {
+        val candidates = listOf(
+            "vosk-model-small-en-in-0.4" to "https://alphacephei.com/vosk/models/vosk-model-small-en-in-0.4.zip",
+            "vosk-model-small-en-us-0.15" to "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip"
+        )
+        var lastError: Throwable? = null
+        for ((modelName, url) in candidates) {
+            val res = downloadAndExtractModel(modelName, url, onProgress)
+            if (res.isSuccess) return res
+            lastError = res.exceptionOrNull()
+        }
+        return Result.failure(lastError ?: IllegalStateException("Offline wake-word model download failed."))
+    }
+
+    private fun downloadAndExtractModel(
+        modelName: String,
+        url: String,
+        onProgress: (Int) -> Unit
+    ): Result<Unit> {
+        val tempZip = File(appContext.cacheDir, "$modelName.zip")
+        return try {
+            if (modelDir.exists()) modelDir.deleteRecursively()
+            modelDir.mkdirs()
+
+            val request = Request.Builder()
+                .url(url)
+                .header("User-Agent", "JarvisAndroidAssistant/1.0")
+                .build()
+
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    return Result.failure(IllegalStateException("HTTP ${response.code} downloading wake-word model"))
+                }
+                val body = response.body
+                    ?: return Result.failure(IllegalStateException("Empty wake-word model response"))
+                val totalBytes = body.contentLength().coerceAtLeast(1L)
+
+                body.byteStream().use { input ->
+                    FileOutputStream(tempZip).use { output ->
+                        val buffer = ByteArray(16 * 1024)
+                        var copied = 0L
+                        var lastPct = -1
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            output.write(buffer, 0, read)
+                            copied += read
+                            val pct = ((copied * 100L) / totalBytes).toInt().coerceIn(0, 99)
+                            if (pct != lastPct) {
+                                lastPct = pct
+                                onProgress(pct)
+                            }
+                        }
+                    }
+                }
+            }
+
+            unzipStrippingRoot(tempZip, modelDir)
+            if (!File(modelDir, "am/final.mdl").exists()) {
+                return Result.failure(IllegalStateException("Extracted wake-word model is incomplete."))
+            }
+            readyMarker.writeText(modelName)
+            onProgress(100)
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed downloading/extracting $modelName", e)
+            modelDir.deleteRecursively()
+            Result.failure(e)
+        } finally {
+            tempZip.delete()
+        }
+    }
+
+    private fun unzipStrippingRoot(zipFile: File, targetDir: File) {
+        val targetCanonical = targetDir.canonicalPath + File.separator
+        ZipInputStream(BufferedInputStream(zipFile.inputStream())).use { zis ->
+            var entry = zis.nextEntry
+            val buf = ByteArray(16 * 1024)
+            while (entry != null) {
+                val cleanName = entry.name.substringAfter('/', missingDelimiterValue = entry.name)
+                if (cleanName.isNotBlank()) {
+                    val outFile = File(targetDir, cleanName)
+                    val outCanonical = outFile.canonicalPath
+                    if (!outCanonical.startsWith(targetCanonical)) {
+                        throw SecurityException("Blocked unsafe zip entry: ${entry.name}")
+                    }
+                    if (entry.isDirectory) {
+                        outFile.mkdirs()
+                    } else {
+                        outFile.parentFile?.mkdirs()
+                        FileOutputStream(outFile).use { fos ->
+                            while (true) {
+                                val read = zis.read(buf)
+                                if (read <= 0) break
+                                fos.write(buf, 0, read)
+                            }
+                        }
+                    }
+                }
+                zis.closeEntry()
+                entry = zis.nextEntry
+            }
+        }
+    }
+}
