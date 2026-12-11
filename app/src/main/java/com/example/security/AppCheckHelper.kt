@@ -14,6 +14,7 @@ private const val TAG = "AppCheckInit"
 private const val DEBUG_TOKEN_EXTRA = "FIREBASE_APPCHECK_DEBUG_TOKEN"
 private const val DEBUG_STORE_PREFIX = "com.google.firebase.appcheck.debug.store."
 private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_SECRET"
+private const val EMULATOR_TOKEN_FLAG = "com.example.appcheck.FROM_EMULATOR_INTENT"
 private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
 
 fun configureAppCheck(context: Context, intent: Intent?) {
@@ -34,19 +35,23 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                 // Synchronous commit() ensures DebugAppCheckProviderFactory reads the secret immediately.
                 prefs.edit()
                     .putString(DEBUG_SECRET_KEY, debugToken)
+                    .putBoolean(EMULATOR_TOKEN_FLAG, true)
                     .commit()
                 Log.d(TAG, "App Check debug secret configured successfully.")
                 FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
                     DebugAppCheckProviderFactory.getInstance()
                 )
                 Log.d(TAG, "DebugAppCheckProviderFactory installed.")
-            } else if (prefs.contains(DEBUG_SECRET_KEY)) {
+            } else if (prefs.getBoolean(EMULATOR_TOKEN_FLAG, false) && prefs.contains(DEBUG_SECRET_KEY)) {
                 FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
                     DebugAppCheckProviderFactory.getInstance()
                 )
-                Log.d(TAG, "DebugAppCheckProviderFactory installed from stored secret.")
+                Log.d(TAG, "DebugAppCheckProviderFactory installed from verified emulator secret.")
             } else {
-                // Real device sideloaded debug APK without emulator debug token: use provisioned reCAPTCHA site key
+                // Clear any self-generated unregistered debug secret from earlier installs
+                if (prefs.contains(DEBUG_SECRET_KEY)) {
+                    prefs.edit().remove(DEBUG_SECRET_KEY).commit()
+                }
                 val siteKey = resolveRecaptchaSiteKey(context)
                 if (!siteKey.isNullOrBlank()) {
                     FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
